@@ -1,0 +1,64 @@
+package com.floatclip.linux;
+
+import com.floatclip.share.ClipboardSync;
+import com.floatclip.share.DirectEndpoint;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.channels.FileChannel;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.util.*;
+import java.security.SecureRandom;
+import javax.crypto.Cipher;
+import javax.crypto.spec.*;
+
+/** Private Linux user data, atomic replacement, authenticated encryption for clipboard data. */
+final class PrivateState implements ClipboardSync.Storage {
+    private static final SecureRandom RANDOM=new SecureRandom();
+    private static final Set<java.nio.file.attribute.PosixFilePermission> FILE=PosixFilePermissions.fromString("rw-------"), DIR=PosixFilePermissions.fromString("rwx------");
+    final Path root;private final byte[] key;
+    PrivateState(Path root)throws Exception {
+        this.root=root.toAbsolutePath().normalize();
+        Files.createDirectories(this.root,PosixFilePermissions.asFileAttribute(DIR));
+        if(!Files.isDirectory(this.root,LinkOption.NOFOLLOW_LINKS)||!Files.getPosixFilePermissions(this.root,LinkOption.NOFOLLOW_LINKS).equals(DIR))throw new IOException("State directory must be private (0700)");
+        Path keyFile=this.root.resolve("state.key");
+        if(!Files.exists(keyFile,LinkOption.NOFOLLOW_LINKS)) {byte[] fresh=new byte[32];RANDOM.nextBytes(fresh);create(keyFile,fresh);}
+        key=read(keyFile,32);if(key.length!=32)throw new IOException("Invalid state key");
+    }
+    static byte[] read(Path path,int limit)throws IOException {
+        if(!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||!Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS).equals(FILE)||Files.size(path)>limit)throw new IOException("Invalid private state file");
+        byte[] bytes=Files.readAllBytes(path);if(bytes.length>limit)throw new IOException("State file too large");return bytes;
+    }
+    static void create(Path path,byte[] bytes)throws IOException {
+        Files.createFile(path,PosixFilePermissions.asFileAttribute(FILE));
+        try(FileChannel out=FileChannel.open(path,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)){ByteBuffer b=ByteBuffer.wrap(bytes);while(b.hasRemaining())out.write(b);out.force(true);}
+    }
+    private void atomic(Path dest,byte[] bytes)throws IOException {
+        Path tmp=Files.createTempFile(root,".write-",".tmp",PosixFilePermissions.asFileAttribute(FILE));
+        try {try(FileChannel out=FileChannel.open(tmp,StandardOpenOption.WRITE)){ByteBuffer b=ByteBuffer.wrap(bytes);while(b.hasRemaining())out.write(b);out.force(true);}
+            Files.move(tmp,dest,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            try(FileChannel dir=FileChannel.open(root,StandardOpenOption.READ)){dir.force(true);}
+        }finally{Files.deleteIfExists(tmp);}
+    }
+    private byte[] encrypt(byte[] value,String purpose)throws Exception {
+        byte[] nonce=new byte[12];RANDOM.nextBytes(nonce);Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,nonce));cipher.updateAAD(purpose.getBytes(StandardCharsets.US_ASCII));byte[] body=cipher.doFinal(value);return ByteBuffer.allocate(12+body.length).put(nonce).put(body).array();
+    }
+    private byte[] decrypt(byte[] value,String purpose)throws Exception {
+        if(value.length<28)throw new IOException("Encrypted state truncated");Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,Arrays.copyOf(value,12)));cipher.updateAAD(purpose.getBytes(StandardCharsets.US_ASCII));return cipher.doFinal(value,12,value.length-12);
+    }
+    synchronized UUID identity()throws IOException {
+        Path file=root.resolve("device.id");if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))atomic(file,UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII));return UUID.fromString(new String(read(file,36),StandardCharsets.US_ASCII));
+    }
+    synchronized byte[] token()throws IOException {byte[] token=read(root.resolve("peer.key"),32);if(token.length!=32)throw new IOException("Expected explicit 32-byte peer credential");return token;}
+    synchronized DirectEndpoint endpoint()throws Exception {Path f=root.resolve("endpoint.txt");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?DirectEndpoint.parse(new String(read(f,160),StandardCharsets.US_ASCII).trim()):null;}
+    synchronized void endpoint(DirectEndpoint value)throws IOException {atomic(root.resolve("endpoint.txt"),(value.encode()+"\n").getBytes(StandardCharsets.US_ASCII));}
+    public synchronized byte[] load()throws Exception {Path f=root.resolve("sync.bin");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?decrypt(read(f,1024*1024),"sync-v1"):null;}
+    public synchronized void save(byte[] data)throws Exception {if(data.length>1024*1024-28)throw new IOException("Sync state too large");atomic(root.resolve("sync.bin"),encrypt(data,"sync-v1"));}
+    synchronized void history(ClipboardSync.Entry entry)throws Exception {
+        String fileName="history-"+entry.id+".bin";Path file=root.resolve(fileName);
+        if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))atomic(file,encrypt(entry.text.getBytes(StandardCharsets.UTF_8),fileName));
+        // Bound the history cache; durable core cursor separately suppresses replay.
+        try(var stream=Files.list(root)){var history=stream.filter(p->p.getFileName().toString().matches("history-[0-9a-f-]{36}\\.bin")).sorted(Comparator.comparingLong(p->{try{return Files.getLastModifiedTime(p,LinkOption.NOFOLLOW_LINKS).toMillis();}catch(IOException e){return Long.MAX_VALUE;}})).toList();int excess=history.size()-128;for(Path candidate:history){if(excess<=0)break;if(!candidate.equals(file)){Files.deleteIfExists(candidate);excess--;}}}
+    }
+}

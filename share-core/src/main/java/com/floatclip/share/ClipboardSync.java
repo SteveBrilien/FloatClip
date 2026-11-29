@@ -23,7 +23,7 @@ public final class ClipboardSync {
         public final UUID id; public final String name,platform;
         public Device(UUID id,String name,String platform) {
             if(id==null || id.equals(ZERO) || name==null || name.trim().isEmpty() || name.length()>80 ||
-                !Arrays.asList("android","windows","ipad","web").contains(platform)) throw new IllegalArgumentException("Invalid device");
+                !Arrays.asList("android","windows","ipad","web","linux").contains(platform)) throw new IllegalArgumentException("Invalid device");
             this.id=id; this.name=name; this.platform=platform;
         }
     }

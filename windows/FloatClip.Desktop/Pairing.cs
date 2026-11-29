@@ -108,7 +108,7 @@ public sealed class PairStore
         byte[] token=Token(entry);string key=KeyOf(token);
         if(entry.OutboundPin!=null){entry.OutboundPin=entry.OutboundPin.ToLowerInvariant();if(!ValidHash(entry.OutboundPin))throw new IOException("授权文件无效");}
         if(entry.DeviceId==Guid.Empty||entry.Name!=null&&(entry.Name.Length is <1 or >80||entry.Name.Any(char.IsControl))||
-           entry.Platform!=null&&!new[]{"android","windows","ipad","web"}.Contains(entry.Platform))throw new IOException("授权文件无效");
+           entry.Platform!=null&&!new[]{"android","windows","ipad","web","linux"}.Contains(entry.Platform))throw new IOException("授权文件无效");
         if(!peers.TryAdd(key,entry.Copy()))throw new IOException("授权文件含重复设备");
     }
     public int Count{get{lock(gate)return peers.Count;}}

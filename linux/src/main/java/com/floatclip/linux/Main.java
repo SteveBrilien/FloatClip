@@ -1,0 +1,54 @@
+package com.floatclip.linux;
+
+import com.floatclip.share.*;
+import java.net.*;
+import java.nio.file.*;
+import java.nio.channels.FileChannel;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.concurrent.*;
+import java.security.SecureRandom;
+
+public final class Main {
+    private static final int HANDSHAKE_MS=2500;
+    public static void main(String[] args)throws Exception {
+        if(args.length==2&&args[0].equals("init")){
+            PrivateState state=new PrivateState(Path.of(args[1]));System.out.println("Initialized private state; device ID: "+state.identity());return;
+        }
+        if(args.length==2&&args[0].equals("generate-peer-key")){
+            PrivateState state=new PrivateState(Path.of(args[1]));byte[] token=new byte[32];new SecureRandom().nextBytes(token);PrivateState.create(state.root.resolve("peer.key"),token);System.out.println("Created private peer.key; transfer only through an authenticated private channel.");return;
+        }
+        if(args.length==5&&args[0].equals("set-endpoint")){
+            PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint.Path path=DirectEndpoint.Path.valueOf(args[4].toUpperCase(java.util.Locale.ROOT));
+            String[] hp=args[3].split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");
+            DirectEndpoint endpoint=new DirectEndpoint(InetAddress.getByName(hp[0]),Integer.parseInt(hp[1]),path);state.endpoint(endpoint);System.out.println(endpoint.label()+" "+endpoint.socket());return;
+        }
+        if(args.length==2&&args[0].equals("diagnostics")){
+            PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint endpoint=state.endpoint();System.out.println("device_id="+state.identity());System.out.println(endpoint==null?"path=OFFLINE endpoint=unset":"path="+endpoint.label()+" endpoint="+endpoint.socket());return;
+        }
+        if(args.length!=4||!(args[0].equals("listen")||args[0].equals("connect"))){System.err.println("Usage: init DIR | generate-peer-key DIR | set-endpoint DIR NAME IP:PORT LAN|P2P|TAILSCALE|MANUAL | diagnostics DIR | listen|connect DIR NAME IP:PORT");System.exit(2);}
+        PrivateState state=new PrivateState(Path.of(args[1]));String[] hp=args[3].split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");
+        DirectEndpoint remembered=state.endpoint();DirectEndpoint endpoint;
+        if(remembered!=null&&remembered.address.getHostAddress().equals(hp[0])&&remembered.port==Integer.parseInt(hp[1]))endpoint=remembered;
+        else endpoint=new DirectEndpoint(InetAddress.getByName(hp[0]),Integer.parseInt(hp[1]),DirectEndpoint.Path.MANUAL);
+        Path lockPath=state.root.resolve("daemon.lock");if(!Files.exists(lockPath,LinkOption.NOFOLLOW_LINKS))try{PrivateState.create(lockPath,new byte[0]);}catch(FileAlreadyExistsException ignored){}
+        PrivateState.read(lockPath,0);
+        try(FileChannel lockFile=FileChannel.open(lockPath,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);var lock=lockFile.tryLock()){
+            if(lock==null)throw new IllegalStateException("Daemon already running for this state directory");
+            try(LinuxPeer peer=new LinuxPeer(new X11ClipboardBackend(),state,args[2])){
+                byte[] token=state.token();boolean listen=args[0].equals("listen");
+                ScheduledExecutorService timers=Executors.newScheduledThreadPool(2);
+                try(ServerSocket server=listen?new ServerSocket():null){
+                    if(server!=null){server.bind(endpoint.socket(),4);server.setSoTimeout(1000);}
+                    timers.scheduleWithFixedDelay(()->{try{peer.sample();}catch(Exception ignored){}},0,100,TimeUnit.MILLISECONDS);
+                    timers.scheduleWithFixedDelay(()->{try{peer.retry();}catch(Exception ignored){}},5,5,TimeUnit.SECONDS);
+                    while(!Thread.currentThread().isInterrupted()){
+                        if(peer.connected()){Thread.sleep(250);continue;}
+                        try{DirectTcp.Link link=listen?DirectTcp.accept(server.accept(),k->k.equals(peer.relation())?token:null,HANDSHAKE_MS):DirectTcp.connect(endpoint.socket(),token,HANDSHAKE_MS);
+                            try{peer.attach(link);}catch(Exception e){link.close();throw e;}state.endpoint(endpoint);System.out.println(endpoint.label()+" authenticated_handshake_ms="+link.handshakeMillis+" peer="+link.endpoint);
+                        }catch(SocketTimeoutException e){/* idle listener */}catch(Exception e){System.err.println("OFFLINE: trusted direct connection unavailable");Thread.sleep(1000);}
+                    }
+                }finally{timers.shutdownNow();}
+            }
+        }
+    }
+}

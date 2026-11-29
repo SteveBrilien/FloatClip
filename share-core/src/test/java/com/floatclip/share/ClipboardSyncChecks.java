@@ -37,6 +37,7 @@ public final class ClipboardSyncChecks {
         Packet clip(){return wire.stream().filter(p->p.frame.type==ClipboardSync.CLIP).findFirst().orElseThrow(AssertionError::new);}
     }
     public static void main(String[] args)throws Exception{
+        yes(new ClipboardSync.Device(UUID.fromString("00000000-0000-0000-0000-000000000003"),"Orange Pi","linux").platform.equals("linux"));
         Pair p=new Pair();yes(!p.a.enabled());yes(p.a.copied("private",now,false)==null);yes(p.wire.isEmpty());
         p.enable();yes(p.a.remembered()==1&&p.b.remembered()==1);
         p.a.copied("中文 📋\nvalue",now,false);Packet original=p.clip();p.pump();yes(p.bh.size()==1&&p.ba.size()==1);yes(p.ba.get(0).equals("中文 📋\nvalue"));

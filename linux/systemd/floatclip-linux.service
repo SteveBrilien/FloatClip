@@ -1,0 +1,23 @@
+[Unit]
+Description=FloatClip trusted direct clipboard peer
+After=graphical-session.target network-online.target
+Wants=network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=FLOATCLIP_MODE=connect
+Environment=FLOATCLIP_NAME=OrangePi
+Environment=FLOATCLIP_ENDPOINT=127.0.0.1:24582
+EnvironmentFile=-%h/.config/floatclip/linux.env
+ExecStart=%h/.local/bin/floatclip-linux ${FLOATCLIP_MODE} %h/.local/share/floatclip ${FLOATCLIP_NAME} ${FLOATCLIP_ENDPOINT}
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/floatclip
+
+[Install]
+WantedBy=graphical-session.target

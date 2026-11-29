@@ -131,7 +131,7 @@ class TrustedPeerStore(
                 val name = input.readUTF()
                 val platform = input.readUTF()
                 if (id == ZERO || name.isBlank() || name.length > 80 || name.any(Char::isISOControl) ||
-                    platform !in setOf("android", "windows", "ipad", "web")
+                    platform !in setOf("android", "windows", "ipad", "web", "linux")
                 ) throw IOException("Invalid trusted device")
                 Peer(key, token, id, name, platform)
             } else Peer(key, token)

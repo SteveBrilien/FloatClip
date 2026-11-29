@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+jar=${FLOATCLIP_LINUX_JAR:-$HOME/.local/lib/floatclip/floatclip-linux.jar}
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -jar "$jar" "$@"

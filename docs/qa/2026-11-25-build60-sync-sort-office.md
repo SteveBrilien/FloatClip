@@ -35,4 +35,5 @@
 - Windows LibraryChecks passed: 112 checks. C# sync interoperability checks passed: 58 C# checks plus Java persistent-socket and C#↔Java restart/ACK coverage.
 - Windows build57 cross-target build completed with **0 warnings / 0 errors** after incrementing the native update build number to 57. `DesktopChecks` compile on Linux but cannot execute there because `Microsoft.WindowsDesktop.App` is Windows-only; real-Windows execution remains required.
 - Real Microsoft PowerPoint is present on the connected Windows machine (`Office16\POWERPNT.EXE`). Application-level editable-shape round-trip is still pending until this exact build57 candidate is placed on that machine.
-- Do not publish build60/build57 as fully accepted until Android device QA and real-Windows DesktopChecks/PowerPoint QA complete.
+- Real-Windows `DesktopChecks` completed with **262 checks passed**, isolated user clipboard, and **0 UI failures**. Windows LibraryChecks completed with **116 checks** including CurrentUser DPAPI.
+- Do not publish build60/build57 as fully accepted until Android device QA completes; the Windows build/DPAPI/DesktopChecks/PowerPoint blockers are now cleared.

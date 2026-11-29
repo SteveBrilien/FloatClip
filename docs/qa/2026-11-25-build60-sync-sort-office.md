@@ -25,7 +25,7 @@
 - Windows desktop project builds with 0 warnings / 0 errors on the cross-targeting build.
 - Clipboard LibraryChecks cover ordering, Office encrypted sidecar persistence, portable backup and recovery checkpoint restoration.
 - Java/C# share and clipboard-sync protocol checks remain unchanged and passed before the final Office-storage-only refactor.
-- Windows Remote is offline, so the final PowerPoint application-level `copy shape -> FloatClip -> paste back` acceptance remains pending on a real Office installation. Generic WPF `DataObject` Office-format round-trip coverage is included in DesktopChecks for the Windows CI runner.
+- Windows Remote is online and the exact build57 source was cloned onto the real workstation. Generic WPF `DataObject` round-trip coverage and live Microsoft PowerPoint application-level acceptance have both completed successfully.
 
 ## 2026-11-30 continuation verification
 
@@ -34,6 +34,6 @@
 - Java share/sync/crypto/discovery checks passed: Share core 122, clipboard sync 56, transport crypto 16, discovery 5.
 - Windows LibraryChecks passed: 112 checks. C# sync interoperability checks passed: 58 C# checks plus Java persistent-socket and C#↔Java restart/ACK coverage.
 - Windows build57 cross-target build completed with **0 warnings / 0 errors** after incrementing the native update build number to 57. `DesktopChecks` compile on Linux but cannot execute there because `Microsoft.WindowsDesktop.App` is Windows-only; real-Windows execution remains required.
-- Real Microsoft PowerPoint is present on the connected Windows machine (`Office16\POWERPNT.EXE`). Application-level editable-shape round-trip is still pending until this exact build57 candidate is placed on that machine.
+- Real Microsoft PowerPoint is present on the connected Windows machine (`Office16\POWERPNT.EXE`). The exact branch passed the live PowerPoint harness: **6/6 checks**. `Art::GVML ClipFormat` survived encrypted FloatClip vault persistence/restoration byte-for-byte and pasted back as **AutoShape type 1** with editable text, not as an image/metafile.
 - Real-Windows `DesktopChecks` completed with **262 checks passed**, isolated user clipboard, and **0 UI failures**. Windows LibraryChecks completed with **116 checks** including CurrentUser DPAPI.
 - Do not publish build60/build57 as fully accepted until Android device QA completes; the Windows build/DPAPI/DesktopChecks/PowerPoint blockers are now cleared.

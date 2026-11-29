@@ -1,0 +1,165 @@
+# Issue: Linux ARM64 client + Direct-Reachable clipboard sync
+
+## Goal
+
+Extend FloatClip beyond Android/Windows with a first-class Linux `aarch64` client for Orange Pi-class always-on devices, and generalize LAN sync into **Direct-Reachable Sync**: whenever peers can reach each other directly at the IP layer, FloatClip should prefer peer-to-peer clipboard transfer without depending on the public cloud.
+
+This includes:
+- same Wi-Fi / Ethernet LAN;
+- phone hotspot;
+- routable private subnets;
+- manually configured peer IPs;
+- Tailscale/other overlay networks;
+- automatic local discovery when available.
+
+Cloud/relay remains fallback rather than a prerequisite.
+
+## Linux ARM64 MVP
+
+Target initially:
+- Ubuntu 22.04 aarch64;
+- Orange Pi AIpro;
+- X11/XFCE first, Wayland later.
+
+Deliver:
+- `floatclip-linux` headless daemon;
+- `floatclip-linux-cli`;
+- systemd user service with auto-start/restart;
+- text clipboard read/write;
+- PNG/image clipboard transfer;
+- peer discovery + known-address connection;
+- persistent trusted peer identities;
+- diagnostics showing path and RTT.
+
+Clipboard backend must be abstracted so X11 is not baked into the sync core.
+
+## Direct-Reachable transport model
+
+Discovery and transport must be decoupled.
+
+Each trusted peer keeps:
+- stable device ID / public identity;
+- display name and capabilities;
+- observed/discovered/manual addresses;
+- last successful direct endpoint;
+- path type and RTT;
+- protocol version.
+
+Connection order:
+1. reuse active direct channel;
+2. try last-known successful direct endpoint;
+3. probe known addresses quickly/in parallel;
+4. add mDNS/UDP-discovered candidates;
+5. use direct connection when reachable;
+6. only then use existing relay/cloud fallback.
+
+Discovery failure must **not** imply direct failure. This is important on campus Wi-Fi with client isolation.
+
+Expose actual path explicitly:
+- `DIRECT-LAN`
+- `DIRECT-TAILSCALE`
+- `RELAY`
+- `OFFLINE`
+
+## Sync semantics
+
+Use a stable clipboard item identity, not only current clipboard contents, e.g.:
+`device_id + monotonic sequence + content hash`.
+
+Must prevent:
+- A -> B -> A loops;
+- duplicate fan-out in 3+ peer topologies;
+- duplicate delivery over multiple transports;
+- loss of intermediate items during rapid consecutive copies;
+- blocking direct sync while cloud/relay is unavailable.
+
+Support short offline catch-up using the existing history/vault model where possible.
+
+## Security
+
+Do not trust arbitrary LAN hosts.
+
+Require:
+- persistent device identity;
+- explicit pairing/trust;
+- authenticated encrypted direct transport;
+- replay protection;
+- device revocation;
+- bounded payload sizes / resource limits.
+
+## Orange Pi role
+
+Orange Pi can be an always-on peer and optional history/bridge node:
+
+Android <-> Orange Pi <-> Windows
+
+but must never become a mandatory hub; Android <-> Windows should still connect directly when possible.
+
+Potential optional roles:
+- always-on clipboard peer;
+- persistent history;
+- LAN bridge;
+- diagnostics node;
+- future relay/hub.
+
+## Acceptance criteria
+
+1. Linux ARM64 daemon installs and runs as a systemd user service on Orange Pi.
+2. Android, Windows and Linux ARM64 can pair as trusted peers.
+3. Android -> Orange Pi text sync works in real time.
+4. Orange Pi -> Windows text sync works in real time.
+5. Rapid Windows -> Android multi-copy does not lose intermediate clipboard items.
+6. PNG image sync works at least Windows <-> Linux for MVP.
+7. Direct LAN sync continues with Internet disconnected.
+8. Tailscale-reachable peers can use direct transport without public relay.
+9. Campus Wi-Fi discovery isolation can be bypassed with known/manual peer addresses.
+10. Switching direct/fallback transports does not duplicate items.
+11. CLI/UI reports actual path and measured RTT.
+
+## Performance targets
+
+- text direct sync: target <100 ms on LAN;
+- small image direct sync: target <300 ms;
+- no cloud lookup on the critical path when a direct peer channel is already active;
+- relay outage must not stall LAN sync.
+
+## Implementation direction
+
+Prefer extracting/reusing the existing Android/Windows protocol and model into a cross-platform core rather than implementing a Linux-only protocol.
+
+Candidate reusable layers:
+- item model / serialization;
+- identity and pairing;
+- transport abstraction;
+- deduplication;
+- discovery;
+- persistence;
+- capability negotiation.
+
+Linux ARM64 should be the third-platform validation that FloatClip's sync core is actually cross-platform.
+
+## Implementation status — 2026-11-30
+
+Implemented on branch `codex/floatclip-linux-direct-20261130`:
+
+- Protocol device identity accepts `linux` consistently in Java core, Android persistence validation and Windows persistence/protocol validation.
+- `DirectTcp` provides authenticated TCP over an explicitly supplied unicast endpoint. Discovery is not on the authentication path; possession of the existing trusted relation token is still required.
+- `DirectEndpoint` persists and reports route type independently from peer identity: `DIRECT-LAN`, `DIRECT-P2P`, `DIRECT-TAILSCALE`, `DIRECT-MANUAL`. `DIRECT-P2P` is the integration point for the future BondProxy/E2E punched network.
+- Linux ARM64 text-peer prototype reuses the existing `ClipboardSync`, `ShareSession` and `TransportCrypto` core, with a `ClipboardBackend` abstraction and an X11 implementation.
+- Linux private state uses 0700 directories, 0600 files, atomic replacement and AES-GCM for sync/history state. Pre-existing clipboard contents are not published when the daemon starts.
+- User-local build/wrappers/systemd service are present; the service is enabled by the installer but deliberately not started until a trusted credential and endpoint are configured.
+
+Verification on Orange Pi aarch64:
+
+- Direct TCP checks: 12 passed (authenticated handshake, unknown-token rejection, timeout, literal endpoint validation, Linux identity).
+- Linux peer checks: 19 passed (two-way encrypted text, no startup leak/echo, latest offline state, encrypted durable state).
+- Existing Java core checks remain green: 122 share checks, 57 clipboard-sync checks, 16 transport-crypto checks, 5 discovery checks.
+- Existing C# interoperability remains green: Java persistent socket peer + C#↔Java loopback restart/ACK checks and 59 C# clipboard-sync checks.
+
+Not yet claimed complete:
+
+- interactive Android/Windows/Linux pairing (prototype currently expects an explicitly provisioned trusted relation);
+- event-driven Linux clipboard capture and PNG clipboard backend;
+- Android/Windows connection managers consuming persisted direct endpoints;
+- true network RTT measurement (current diagnostic reports authenticated-handshake duration only);
+- relay fallback integration and real BondProxy endpoint feed.

@@ -460,7 +460,7 @@ class ClipStore(context: Context, private val crypto: com.floatclip.app.security
             val updated = o.getLong("updatedAt")
             require(key.matches(Regex("[-a-zA-Z0-9_:]{1,128}")) && keys.add(key)) { "记录编号无效" }
             require(text.isNotBlank() && text.length <= 1000000 && category.length <= 80 && created >= 0 && updated >= 0) { "记录格式无效" }
-            require(sourceId.matches(Regex("[-a-zA-Z0-9_:]{1,100}")) && name.isNotBlank() && name.length <= 80 && platform in listOf("android", "windows", "ipad", "web")) { "设备来源无效" }
+            require(sourceId.matches(Regex("[-a-zA-Z0-9_:]{1,100}")) && name.isNotBlank() && name.length <= 80 && platform in listOf("android", "windows", "ipad", "web", "linux")) { "设备来源无效" }
             val existing=current[key]
             val kind=o.optString("kind","text")
             if(kind=="image")require(existing?.kind=="image" && o.optString("imageRef")==existing.imageRef &&

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
@@ -181,25 +182,28 @@ public sealed class ClipboardHost:IDisposable
             if(ClipboardWrites.IsOwnWrite()){lastSequence=sequence;return;}
             if(Clipboard.ContainsData("ExcludeClipboardContentFromMonitorProcessing"))
             {Sync?.Copied("",true);lastSequence=sequence;return;}
-            if(Clipboard.ContainsImage()||Clipboard.ContainsData(ClipboardImages.PngFormat)||Clipboard.ContainsData(DataFormats.GetDataFormat(17).Name)||Clipboard.ContainsData(DataFormats.Dib))
+            var clipboardData=Clipboard.GetDataObject();
+            var office=OfficeClipboardData.Capture(clipboardData);
+            if(office.Count>0||Clipboard.ContainsImage()||Clipboard.ContainsData(ClipboardImages.PngFormat)||Clipboard.ContainsData(DataFormats.GetDataFormat(17).Name)||Clipboard.ContainsData(DataFormats.Dib))
             {
-                var image=ClipboardImages.Read(Clipboard.GetDataObject());
+                var image=ClipboardImages.Read(clipboardData);
                 if(image!=null&&(Capture||Sync?.ImageSharing==true))
                 {
                     string hash=Convert.ToHexString(SHA256.HashData(image.Value.Png)).ToLowerInvariant();
-                    bool existed=Vault.Load()["entries"]!.AsArray().OfType<JsonObject>()
-                        .Any(c=>ClipboardVault.Kind(c)=="image"&&c["imageSha256"]?.GetValue<string>()==hash);
-                    var snapshot=Vault.AddImage(image.Value.Png,image.Value.Width,image.Value.Height);
+                    bool existed=office.Count==0&&Vault.Load()["entries"]!.AsArray().OfType<JsonObject>()
+                        .Any(c=>ClipboardVault.Kind(c)=="image"&&c["officeRef"]==null&&c["imageSha256"]?.GetValue<string>()==hash);
+                    var snapshot=Vault.AddImage(image.Value.Png,image.Value.Width,image.Value.Height,officeFormats:office);
                     if(!existed)
                     {
-                        var row=snapshot["entries"]!.AsArray().OfType<JsonObject>().FirstOrDefault(c=>
+                        var row=snapshot["entries"]!.AsArray().OfType<JsonObject>().LastOrDefault(c=>
                             ClipboardVault.Kind(c)=="image"&&c["imageSha256"]?.GetValue<string>()==hash);
-                        if(row!=null)Sync?.CopiedImage(row);
+                        if(row!=null)Sync?.CopiedImage(row); // other devices receive the image fallback only
                     }
+                    lastSequence=sequence;NotifyChanged();return;
                 }
-                else Sync?.Copied("",true);
-                lastSequence=sequence;
-                NotifyChanged();return;
+                if(office.Count==0){Sync?.Copied("",true);lastSequence=sequence;NotifyChanged();return;}
+                // A delayed Office provider may expose its editable stream before a preview.
+                // Let text handling below run rather than destroying the clipboard event.
             }
             if(Clipboard.ContainsText())
             {
@@ -233,9 +237,9 @@ public sealed class ClipboardHost:IDisposable
         if(systemIntegration){ClipboardWrites.Write(text);lastSequence=GetClipboardSequenceNumber();}
         Sync?.Copied(text);NotifyChanged();
     }
-    public void CopyImageByUser(byte[] pngBytes)
+    public void CopyImageByUser(byte[] pngBytes,IReadOnlyDictionary<string,byte[]>? officeFormats=null)
     {
-        if(systemIntegration){ClipboardWrites.WriteImage(pngBytes);lastSequence=GetClipboardSequenceNumber();}
+        if(systemIntegration){ClipboardWrites.WriteImage(pngBytes,officeFormats);lastSequence=GetClipboardSequenceNumber();}
         // The item already exists in history. ClipboardWrites tags the native write so
         // the observer does not re-import it or echo it to the original device.
         NotifyChanged();

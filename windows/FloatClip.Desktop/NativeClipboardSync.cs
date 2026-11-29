@@ -250,7 +250,7 @@ public sealed class NativeClipboardSync: IDisposable
         {
             ClearPendingImage(abortInFlight:true);
             var entry=engine.Copied(value,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),excluded);
-            if(entry!=null&&Automatic){EnsureBluetooth();bluetooth?.Nudge();}
+            if(entry!=null&&Automatic){EnsureBluetooth();bluetooth?.Nudge();Signal();}
         }
         catch{SetStatus("该条目未同步，请检查长度或本机存储");}
     }

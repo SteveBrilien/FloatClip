@@ -703,7 +703,13 @@ open class MainActivity : Activity() {
             if(sourceFilter==key)selectedSourceView=tab
             filters.addView(tab,LinearLayout.LayoutParams(-2,dp(44)).apply { marginEnd=dp(4) })
         }
-        filterScroll.addView(filters);content.addView(filterScroll)
+        filterScroll.addView(filters)
+        val filterRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
+        lateinit var sortButton:View
+        sortButton=headerIcon(R.drawable.ic_sort,"剪贴板排序") { showClipboardSortMenu(sortButton) }
+        filterRow.addView(sortButton,LinearLayout.LayoutParams(dp(48),dp(48)))
+        filterRow.addView(filterScroll,LinearLayout.LayoutParams(0,-2,1f))
+        content.addView(filterRow)
         selectedSourceView?.let { selected -> filterScroll.post { revealSourceTab(filterScroll,selected) } }
         undoBar=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; visibility=View.GONE }
         content.addView(undoBar)
@@ -717,6 +723,23 @@ open class MainActivity : Activity() {
 
     private fun revealSourceTab(scroll:HorizontalScrollView, selected:View) =
         com.floatclip.app.ui.TabReveal.reveal(scroll,selected)
+
+    private fun showClipboardSortMenu(anchor:View) {
+        val prefs=com.floatclip.app.prefs.ClipboardSortPreferences(this)
+        val current=prefs.mode()
+        val selected=if(current==com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME)0 else 1
+        com.floatclip.app.ui.FloatMenu.show(anchor,listOf("按时间排序","按重要性排序"),selected) { index ->
+            val next=if(index==0)com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME
+                else com.floatclip.app.prefs.ClipboardSortPreferences.Mode.IMPORTANCE
+            if(next!=prefs.mode()) {
+                prefs.save(next)
+                renderedHistoryEntries=null
+                refreshHistory()
+                notifyHistoryChanged()
+            }
+        }
+    }
+
 
     private fun updateImageImportAction() {
         val visible=currentPage==PAGE_CLIPBOARD&&!categoryManagement&&sourceFilter==ClipboardSources.IMAGE_SCOPE
@@ -745,19 +768,23 @@ open class MainActivity : Activity() {
         val target=historyList ?: return
         updateImageImportAction()
         val mergeRemoteImages=overlayPreferences.mergeRemoteImages()
-        val visibleHistory=clipStore.entries()
-            .filter { ClipboardQuery.matches(it,searchQuery,sourceFilter) }
-            .filter {
-                when {
-                    mergeRemoteImages -> true
-                    it.kind!="image" -> true
-                    sourceFilter==ClipboardSources.IMAGE_SCOPE -> it.sourceDeviceId=="local"
-                    sourceFilter.isEmpty() -> it.sourceDeviceId=="local"
-                    else -> true
+        val sortPrefs=com.floatclip.app.prefs.ClipboardSortPreferences(this)
+        val visibleHistory=com.floatclip.app.prefs.ClipboardSortPreferences.sort(
+            clipStore.entries()
+                .filter { ClipboardQuery.matches(it,searchQuery,sourceFilter) }
+                .filter {
+                    when {
+                        mergeRemoteImages -> true
+                        it.kind!="image" -> true
+                        sourceFilter==ClipboardSources.IMAGE_SCOPE -> it.sourceDeviceId=="local"
+                        sourceFilter.isEmpty() -> it.sourceDeviceId=="local"
+                        else -> true
+                    }
                 }
-            }
-            .filter { historyCategory==ALL_CATEGORY || it.category==historyCategory }
-        val options=listOf(sourceFilter,searchQuery,historyCategory,mergeRemoteImages,true)
+                .filter { historyCategory==ALL_CATEGORY || it.category==historyCategory },
+            sortPrefs.mode(),
+        )
+        val options=listOf(sourceFilter,searchQuery,historyCategory,mergeRemoteImages,sortPrefs.mode().name)
         // Connection heartbeats do not change clipboard content. Keep card instances and
         // decoded images instead of briefly clearing them on every state broadcast.
         if(renderedHistoryTarget===target&&renderedHistoryEntries==visibleHistory&&renderedHistoryOptions==options)return

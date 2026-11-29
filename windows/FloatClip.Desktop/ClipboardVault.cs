@@ -161,6 +161,13 @@ public sealed partial class ClipboardVault
             string temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{File.Copy(source,temporary,true);File.Move(temporary,destination,true);}
             finally{if(File.Exists(temporary))File.Delete(temporary);}
+            if(entry["officeRef"]!=null)
+            {
+                string officeSource=Path.Combine(prior,reference+".office.bin"),officeDestination=Path.Combine(target,reference+".office.bin"),officeTemporary=officeDestination+"."+Guid.NewGuid().ToString("N")+".tmp";
+                if(!File.Exists(officeSource))throw new IOException("旧缓存目录中的 Office 剪贴板数据不完整，未切换路径");
+                try{File.Copy(officeSource,officeTemporary,true);File.Move(officeTemporary,officeDestination,true);}
+                finally{if(File.Exists(officeTemporary))File.Delete(officeTemporary);}
+            }
         }
         string oldThumbs=Path.Combine(prior,"Thumbnails"),newThumbs=Path.Combine(target,"Thumbnails");
         if(Directory.Exists(oldThumbs))
@@ -170,7 +177,7 @@ public sealed partial class ClipboardVault
                 try{File.Copy(source,Path.Combine(newThumbs,Path.GetFileName(source)),true);}catch(IOException){}
         }
         imageDirectory=target;
-        try{foreach(var entry in LoadCore()["entries"]!.AsArray().OfType<JsonObject>().Where(c=>Kind(c)=="image"))_=ReadImage(entry);}
+        try{foreach(var entry in LoadCore()["entries"]!.AsArray().OfType<JsonObject>().Where(c=>Kind(c)=="image")){_=ReadImage(entry);if(entry["officeRef"]!=null)_=ReadOfficeClipboardFormats(entry);}}
         catch{imageDirectory=prior;throw;}
         return true;
     });
@@ -211,17 +218,17 @@ public sealed partial class ClipboardVault
         try{using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){stream.Write(cipher);stream.Flush(true);}File.Move(temporary,destination,true);}
         finally{if(File.Exists(temporary))File.Delete(temporary);}
     }
-    void DeleteImageBlob(string imageRef){try{string path=ImagePath(imageRef);if(File.Exists(path))File.Delete(path);}catch{} }
+    void DeleteImageBlob(string imageRef){try{string path=ImagePath(imageRef);if(File.Exists(path))File.Delete(path);}catch{}DeleteOfficeBlob(imageRef);}
 
-    public JsonObject AddImage(byte[] pngBytes,int width,int height,JsonObject? source=null)=>Locked(()=>AddImageLocked(pngBytes,width,height,source));
-    JsonObject AddImageLocked(byte[] pngBytes,int width,int height,JsonObject? source)
+    public JsonObject AddImage(byte[] pngBytes,int width,int height,JsonObject? source=null,IReadOnlyDictionary<string,byte[]>? officeFormats=null)=>Locked(()=>AddImageLocked(pngBytes,width,height,source,officeFormats));
+    JsonObject AddImageLocked(byte[] pngBytes,int width,int height,JsonObject? source,IReadOnlyDictionary<string,byte[]>? officeFormats)
     {
-        ValidatePng(pngBytes,width,height);
+        ValidatePng(pngBytes,width,height);var office=PrepareOfficeClipboardFormats(officeFormats);
         source??=Device();string sourceId=source["id"]!.GetValue<string>();string hash=Convert.ToHexString(SHA256.HashData(pngBytes)).ToLowerInvariant();
         for(int retry=0;;retry++)
         {
             var snapshot=Load();var entries=snapshot["entries"]!.AsArray();long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var duplicate=entries.OfType<JsonObject>().FirstOrDefault(c=>Kind(c)=="image"&&c["imageSha256"]?.GetValue<string>()==hash);
+            var duplicate=office==null?entries.OfType<JsonObject>().FirstOrDefault(c=>Kind(c)=="image"&&c["officeRef"]==null&&c["imageSha256"]?.GetValue<string>()==hash):null;
             if(duplicate!=null)
             {
                 // A new copy is also a recovery opportunity for an interrupted or damaged blob write.
@@ -248,8 +255,11 @@ public sealed partial class ClipboardVault
                 if(evicted==null)throw new IOException("固定和置顶记录已满，请先整理受保护的记录");
                 entries.Remove(evicted);
             }
-            string imageRef=Guid.NewGuid().ToString("N");WriteImageBlob(imageRef,pngBytes);
-            entries.Add(new JsonObject{["id"]=Guid.NewGuid().ToString(),["kind"]="image",["text"]="图片",["imageRef"]=imageRef,["imageSha256"]=hash,["imageBytes"]=(long)pngBytes.Length,["imageWidth"]=(long)width,["imageHeight"]=(long)height,["mimeType"]="image/png",["pinned"]=false,["locked"]=false,["category"]="未分类",["createdAt"]=now,["updatedAt"]=now,["source"]=source.DeepClone()});
+            string imageRef=Guid.NewGuid().ToString("N");
+            try{WriteImageBlob(imageRef,pngBytes);if(office!=null)WriteOfficeBlob(imageRef,office.Bytes);}
+            catch{DeleteImageBlob(imageRef);throw;}
+            var added=new JsonObject{["id"]=Guid.NewGuid().ToString(),["kind"]="image",["text"]=office==null?"图片":"PowerPoint 元素",["imageRef"]=imageRef,["imageSha256"]=hash,["imageBytes"]=(long)pngBytes.Length,["imageWidth"]=(long)width,["imageHeight"]=(long)height,["mimeType"]="image/png",["pinned"]=false,["locked"]=false,["category"]="未分类",["createdAt"]=now,["updatedAt"]=now,["source"]=source.DeepClone()};
+            if(office!=null){added["officeRef"]=imageRef;added["officeSha256"]=office.Hash;added["officeBytes"]=(long)office.Bytes.Length;added["officeFormats"]=office.Formats.DeepClone();}entries.Add(added);
             try
             {
                 var committed=Commit(snapshot["revision"]!.GetValue<string>(),entries);
@@ -286,7 +296,7 @@ public sealed partial class ClipboardVault
                 if(Kind(exact)!="image"||exact["imageSha256"]?.GetValue<string>()!=hash)throw new IOException("图片事件编号冲突");
                 return snapshot;
             }
-            var previous=entries.OfType<JsonObject>().FirstOrDefault(c=>Kind(c)=="image"&&c["imageSha256"]?.GetValue<string>()==hash);
+            var previous=entries.OfType<JsonObject>().FirstOrDefault(c=>Kind(c)=="image"&&c["officeRef"]==null&&c["imageSha256"]?.GetValue<string>()==hash);
             // Same bytes copied again are a new user event, not a network retry.
             // Exact event IDs above remain idempotent. Reuse the existing image blob and
             // protected metadata, but refresh the event ID/timestamp and recent ordering.
@@ -337,23 +347,32 @@ public sealed partial class ClipboardVault
         return bytes;
     }
 
-    /** Portable backups contain image bytes, never machine-local encrypted blob references alone. */
+    /** Portable backups contain image and Office bytes, never machine-local encrypted blob references alone. */
     public JsonObject ExportBackup()=>Locked(()=>{
-        var entries=Load()["entries"]!.AsArray();var images=new JsonObject();
+        var entries=Load()["entries"]!.AsArray();var images=new JsonObject();var office=new JsonObject();
         foreach(var entry in entries.OfType<JsonObject>().Where(c=>Kind(c)=="image"))
         {
             string hash=entry["imageSha256"]!.GetValue<string>();byte[] bytes=ReadImage(entry);
             if(images[hash]==null)images[hash]=Convert.ToBase64String(bytes);
+            if(entry["officeRef"]!=null)
+            {
+                string officeHash=entry["officeSha256"]!.GetValue<string>();byte[] packed=ReadOfficePacked(entry);
+                if(office[officeHash]==null)office[officeHash]=Convert.ToBase64String(packed);
+            }
         }
-        return new JsonObject{["format"]="FloatClip.clipboard",["schema"]=2,["entries"]=entries.DeepClone(),["images"]=images};
+        var document=new JsonObject{["format"]="FloatClip.clipboard",["schema"]=3,["entries"]=entries.DeepClone(),["images"]=images,["office"]=office};
+        if(Encoding.UTF8.GetByteCount(document.ToJsonString())>MaximumBackupBytes)throw new IOException("剪贴板备份超过 128 MiB，请先整理较大的图片或 PowerPoint 元素");
+        return document;
     });
 
     public int ImportBackup(JsonObject document)=>Locked(()=>{
         int schema=document["schema"]?.GetValue<int>()??0;
-        if(document["format"]?.GetValue<string>()!="FloatClip.clipboard"||schema is not(1 or 2))throw new IOException("请导入 FloatClip 剪贴板备份");
+        if(document["format"]?.GetValue<string>()!="FloatClip.clipboard"||schema is not(1 or 2 or 3))throw new IOException("请导入 FloatClip 剪贴板备份");
         var incoming=document["entries"] as JsonArray??throw new IOException("备份记录缺失");Validate(incoming);
         var imageEntries=incoming.OfType<JsonObject>().Where(c=>Kind(c)=="image").ToList();
+        var officeEntries=imageEntries.Where(c=>c["officeRef"]!=null).ToList();
         if(schema==1&&imageEntries.Count>0)throw new IOException("旧备份仅含图片引用，缺少图片数据；请从原电脑重新导出完整备份");
+        if(schema<3&&officeEntries.Count>0)throw new IOException("旧备份缺少 Office 可编辑剪贴板数据，请从原电脑重新导出");
         var encoded=document["images"] as JsonObject??new JsonObject();
         var hashes=imageEntries.Select(c=>c["imageSha256"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
         if(encoded.Count!=hashes.Count||encoded.Any(p=>!hashes.Contains(p.Key)))throw new IOException("备份图片数据与记录不匹配");
@@ -372,7 +391,21 @@ public sealed partial class ClipboardVault
             }
             blobs.Add(hash,bytes);
         }
-        var snapshot=Load();var entries=snapshot["entries"]!.AsArray();var staged=new Dictionary<string,byte[]>();int merged=0;
+        var encodedOffice=document["office"] as JsonObject??new JsonObject();var officeHashes=officeEntries.Select(c=>c["officeSha256"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        if(encodedOffice.Count!=officeHashes.Count||encodedOffice.Any(p=>!officeHashes.Contains(p.Key)))throw new IOException("备份 Office 数据与记录不匹配");
+        var officeBlobs=new Dictionary<string,byte[]>(StringComparer.Ordinal);long officeTotal=0;
+        foreach(string hash in officeHashes)
+        {
+            string value=encodedOffice[hash]?.GetValue<string>()??throw new IOException("备份 Office 数据缺失");
+            if(value.Length>(MaximumOfficeClipboardBytes+1026L)/3*4+8)throw new IOException("备份 Office 数据过大");
+            byte[] packed;try{packed=Convert.FromBase64String(value);}catch(FormatException){throw new IOException("备份 Office 数据编码无效");}
+            officeTotal+=packed.Length;if(officeTotal>MaximumOfficeStorageBytes)throw new IOException("备份 Office 数据总量超过 64 MiB");
+            if(!CryptographicOperations.FixedTimeEquals(SHA256.HashData(packed),Convert.FromHexString(hash)))throw new IOException("备份 Office 数据校验失败");
+            foreach(var entry in officeEntries.Where(c=>c["officeSha256"]!.GetValue<string>()==hash))
+            {if(packed.Length!=entry["officeBytes"]!.GetValue<long>())throw new IOException("备份 Office 数据大小不一致");_=DecodeOfficePayload(packed,entry);}
+            officeBlobs.Add(hash,packed);
+        }
+        var snapshot=Load();var entries=snapshot["entries"]!.AsArray();var staged=new Dictionary<string,byte[]>();var stagedOffice=new Dictionary<string,byte[]>();int merged=0;
         foreach(var entry in incoming.OfType<JsonObject>())
         {
             string id=entry["id"]!.GetValue<string>();var old=entries.OfType<JsonObject>().FirstOrDefault(c=>c["id"]!.GetValue<string>()==id);
@@ -380,15 +413,18 @@ public sealed partial class ClipboardVault
             if(old!=null&&entry["updatedAt"]!.GetValue<long>()<=old["updatedAt"]!.GetValue<long>())continue;
             var row=(JsonObject)entry.DeepClone();
             if(old!=null){row["pinned"]=IsPinned(row)||IsPinned(old);row["locked"]=IsLocked(row)||IsLocked(old);entries.Remove(old);}
-            if(Kind(row)=="image"){string reference=Guid.NewGuid().ToString("N");row["imageRef"]=reference;staged.Add(reference,blobs[row["imageSha256"]!.GetValue<string>()]);}
+            if(Kind(row)=="image")
+            {
+                string reference=Guid.NewGuid().ToString("N");row["imageRef"]=reference;staged.Add(reference,blobs[row["imageSha256"]!.GetValue<string>()]);
+                if(row["officeRef"]!=null){row["officeRef"]=reference;stagedOffice.Add(reference,officeBlobs[row["officeSha256"]!.GetValue<string>()]);}
+            }
             entries.Add(row);merged++;
         }
-        // Validate the complete merge before writing either metadata or new blobs.
         Validate(entries);if(Encoding.UTF8.GetByteCount(entries.ToJsonString())>MaximumBytes)throw new IOException("合并后剪贴板库超过 16 MiB");
         var written=new List<string>();
         try
         {
-            foreach(var pair in staged){written.Add(pair.Key);WriteImageBlob(pair.Key,pair.Value);}
+            foreach(var pair in staged){written.Add(pair.Key);WriteImageBlob(pair.Key,pair.Value);if(stagedOffice.TryGetValue(pair.Key,out var officeBytes))WriteOfficeBlob(pair.Key,officeBytes);}
             if(merged>0)Commit(snapshot["revision"]!.GetValue<string>(),entries);
             return merged;
         }
@@ -460,7 +496,7 @@ public sealed partial class ClipboardVault
     }
     static void ValidateEntries(JsonArray entries)
     {
-        if(entries.Count>500)throw new IOException("剪贴板最多保存 500 条");var keys=new HashSet<string>();var imageSizes=new Dictionary<string,long>();var imageHashes=new Dictionary<string,string>();
+        if(entries.Count>500)throw new IOException("剪贴板最多保存 500 条");var keys=new HashSet<string>();var imageSizes=new Dictionary<string,long>();var imageHashes=new Dictionary<string,string>();var officeSizes=new Dictionary<string,long>();var officeHashes=new Dictionary<string,string>();
         foreach(var node in entries){var c=node as JsonObject??throw new IOException("记录格式无效");string id=c["id"]!.GetValue<string>(),text=c["text"]?.GetValue<string>()??"",category=c["category"]!.GetValue<string>(),kind=Kind(c);
             var s=c["source"] as JsonObject??throw new IOException("设备来源无效");string sid=s["id"]!.GetValue<string>(),name=s["name"]!.GetValue<string>(),platform=s["platform"]!.GetValue<string>();
             if(!System.Text.RegularExpressions.Regex.IsMatch(id,@"^[-a-zA-Z0-9_:]{1,128}$")||!keys.Add(id)||category.Length>80||!System.Text.RegularExpressions.Regex.IsMatch(sid,@"^[-a-zA-Z0-9_:]{1,100}$")||string.IsNullOrWhiteSpace(name)||name.Length>80||platform is not("android" or "windows" or "ipad" or "web")||c["createdAt"]!.GetValue<long>()<0||c["updatedAt"]!.GetValue<long>()<0)throw new IOException("剪贴板记录格式无效");
@@ -469,9 +505,11 @@ public sealed partial class ClipboardVault
                 string imageRef=c["imageRef"]?.GetValue<string>()??"",hash=c["imageSha256"]?.GetValue<string>()??"",mime=c["mimeType"]?.GetValue<string>()??"";long bytes=c["imageBytes"]?.GetValue<long>()??0,width=c["imageWidth"]?.GetValue<long>()??0,height=c["imageHeight"]?.GetValue<long>()??0;
                 if(text.Length>80||imageRef.Length!=32||hash.Length!=64||!System.Text.RegularExpressions.Regex.IsMatch(imageRef,"^[0-9a-fA-F]{32}$")||!System.Text.RegularExpressions.Regex.IsMatch(hash,"^[0-9a-f]{64}$")||mime!="image/png"||bytes<45||bytes>MaximumImageBytes||width<1||height<1||width>16384||height>16384||width*height>64000000)throw new IOException("剪贴板图片记录格式无效");
                 string normalized=NormalizeImageRef(imageRef);if(imageSizes.TryGetValue(normalized,out long size)&&(size!=bytes||imageHashes[normalized]!=hash))throw new IOException("图片引用信息不一致");imageSizes[normalized]=bytes;imageHashes[normalized]=hash;
+                _=ValidateOfficeMetadata(c,officeSizes,officeHashes);
             }else throw new IOException("剪贴板记录类型无效");
             _=c["pinned"]!.GetValue<bool>();if(c["locked"]!=null)_=c["locked"]!.GetValue<bool>();
         }
         if(imageSizes.Values.Sum()>MaximumImageStorageBytes)throw new IOException("图片存储已满（64 MiB），请先整理普通图片记录");
+        if(officeSizes.Values.Sum()>MaximumOfficeStorageBytes)throw new IOException("Office 可编辑剪贴板存储已满（64 MiB），请先整理普通记录");
     }
 }

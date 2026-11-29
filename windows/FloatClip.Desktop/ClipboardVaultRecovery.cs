@@ -16,6 +16,7 @@ public sealed partial class ClipboardVault
 
     string RecoveryIndex => Path.Combine(recoveryDirectory!,"clipboard.v1.bin");
     string RecoveryImage(string reference) => Path.Combine(recoveryDirectory!,"Images",NormalizeImageRef(reference)+".bin");
+    string RecoveryOffice(string reference) => Path.Combine(recoveryDirectory!,"Images",NormalizeImageRef(reference)+".office.bin");
 
     internal void RequestRecoveryCheckpoint()
     {
@@ -76,11 +77,15 @@ public sealed partial class ClipboardVault
         Directory.CreateDirectory(imageBackup);
         foreach(var row in originals)
         {
-            string reference=row["imageRef"]!.GetValue<string>(), backup=RecoveryImage(reference);
-            if(File.Exists(backup))continue;
-            string original=ImagePath(reference);
+            string reference=row["imageRef"]!.GetValue<string>(), backup=RecoveryImage(reference), original=ImagePath(reference);
             _=DecodeImageBlob(original,row,row["imageSha256"]!.GetValue<string>());
-            AtomicCopy(original,backup);
+            if(!File.Exists(backup))AtomicCopy(original,backup);
+            if(row["officeRef"]!=null)
+            {
+                string officeOriginal=OfficePath(reference),officeBackup=RecoveryOffice(reference);
+                _=DecodeOfficeBlob(officeOriginal,row,row["officeSha256"]!.GetValue<string>());
+                if(!File.Exists(officeBackup))AtomicCopy(officeOriginal,officeBackup);
+            }
         }
         _=Device();
         AtomicCopy(Path.Combine(directory,"device-id.txt"),Path.Combine(recoveryDirectory!,"device-id.txt"));
@@ -89,8 +94,11 @@ public sealed partial class ClipboardVault
         var live=ImageReferences(originals).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach(string file in Directory.EnumerateFiles(imageBackup,"*.bin"))
         {
-            string name=Path.GetFileNameWithoutExtension(file);
-            if(name.Length==32&&name.All(Uri.IsHexDigit)&&!live.Contains(name))
+            string name=Path.GetFileName(file);
+            string reference=name.EndsWith(".office.bin",StringComparison.OrdinalIgnoreCase)
+                ?name[..^11]
+                :Path.GetFileNameWithoutExtension(name);
+            if(reference.Length==32&&reference.All(Uri.IsHexDigit)&&!live.Contains(reference))
                 try{File.Delete(file);}catch(IOException){}catch(UnauthorizedAccessException){}
         }
     }
@@ -109,6 +117,11 @@ public sealed partial class ClipboardVault
             string expected=row["imageSha256"]!.GetValue<string>();
             string active=ImagePath(reference);
             _=DecodeImageBlob(File.Exists(active)?active:RecoveryImage(reference),row,expected);
+            if(row["officeRef"]!=null)
+            {
+                string officeActive=OfficePath(reference),officeExpected=row["officeSha256"]!.GetValue<string>();
+                _=DecodeOfficeBlob(File.Exists(officeActive)?officeActive:RecoveryOffice(reference),row,officeExpected);
+            }
         }
         string savedDevice=Path.Combine(recoveryDirectory,"device-id.txt");
         if(!Guid.TryParse(File.ReadAllText(savedDevice).Trim(),out _))
@@ -119,6 +132,11 @@ public sealed partial class ClipboardVault
         {
             string reference=row["imageRef"]!.GetValue<string>(), active=ImagePath(reference);
             if(!File.Exists(active))AtomicCopy(RecoveryImage(reference),active,overwrite:false);
+            if(row["officeRef"]!=null)
+            {
+                string officeActive=OfficePath(reference);
+                if(!File.Exists(officeActive))AtomicCopy(RecoveryOffice(reference),officeActive,overwrite:false);
+            }
         }
         string device=Path.Combine(directory,"device-id.txt");
         if(!File.Exists(device))AtomicCopy(savedDevice,device,overwrite:false);
@@ -135,6 +153,20 @@ public sealed partial class ClipboardVault
         if(File.Exists(active))return DecodeImageBlob(active,entry,expected);
         string backup=RecoveryImage(reference);
         byte[] decoded=DecodeImageBlob(backup,entry,expected);
+        Directory.CreateDirectory(imageDirectory);
+        AtomicCopy(backup,active,overwrite:false);
+        return decoded;
+    }
+
+    byte[] RestoreMissingOffice(string active,JsonObject entry,string expected)
+    {
+        string reference=NormalizeImageRef(entry["officeRef"]!.GetValue<string>());
+        var current=LoadCore()["entries"]!.AsArray().OfType<JsonObject>();
+        if(!current.Any(row=>row["officeRef"]?.GetValue<string>()?.Equals(reference,StringComparison.OrdinalIgnoreCase)==true))
+            throw new IOException("Office 剪贴板记录已移除");
+        if(File.Exists(active))return DecodeOfficeBlob(active,entry,expected);
+        string backup=RecoveryOffice(reference);
+        byte[] decoded=DecodeOfficeBlob(backup,entry,expected);
         Directory.CreateDirectory(imageDirectory);
         AtomicCopy(backup,active,overwrite:false);
         return decoded;

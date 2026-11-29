@@ -61,5 +61,7 @@ internal class ClipboardTextOutbox(context: Context,private val cipher:VaultCiph
     companion object {
         const val MAX_ITEMS=96
         private const val MAX_FILE_BYTES=8L*1024*1024
+        internal fun connectedPending(pending:Collection<String>,connected:Set<String>):List<String> =
+            pending.filter { it in connected }
     }
 }

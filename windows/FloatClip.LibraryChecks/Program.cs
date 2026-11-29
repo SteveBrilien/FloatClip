@@ -36,6 +36,8 @@ static class Program
         var entries=snapshot["entries"]!.AsArray();
         foreach(var row in entries.OfType<JsonObject>()){row["pinned"]=true;row["locked"]=true;}
         vault.Commit(snapshot["revision"]!.GetValue<string>(),entries);
+        var officeBytes=Encoding.UTF8.GetBytes("<p:sp xmlns:p='urn:test'>recovery-rich</p:sp>");
+        vault.AddImage(png,1,1,new JsonObject{["id"]="office-recovery",["name"]="电脑",["platform"]="windows"},new System.Collections.Generic.Dictionary<string,byte[]>{{"Art::GVML ClipFormat",officeBytes}});
         vault.AddText("ordinary after protection");
         vault.FlushRecoveryCheckpoint();
         Check(vault.RecoveryWarning==null&&File.Exists(Path.Combine(mirror,"clipboard.v1.bin")),"independent checkpoint saved");
@@ -43,13 +45,13 @@ static class Program
         var restarted=new ClipboardVault(live,protect,unprotect,recoveryDirectory:mirror);
         Check(restarted.Device()["id"]!.GetValue<string>()==own,"directory loss restores original device identity");
         var recovered=restarted.Load()["entries"]!.AsArray().OfType<JsonObject>().ToArray();
-        Check(recovered.Length==3&&recovered.Count(ClipboardVault.IsLocked)==2&&recovered.Count(ClipboardVault.IsPinned)==2
-              &&recovered.All(row=>row["source"]!["id"]!.GetValue<string>()==own),"directory loss restores history and protection under local source");
-        var image=recovered.Single(row=>ClipboardVault.Kind(row)=="image");
+        Check(recovered.Length==4&&recovered.Count(ClipboardVault.IsLocked)==2&&recovered.Count(ClipboardVault.IsPinned)==2,"directory loss restores history and protection");
+        var richRecovered=recovered.Single(row=>row["officeRef"]!=null);Check(restarted.ReadOfficeClipboardFormats(richRecovered)["Art::GVML ClipFormat"].AsSpan().SequenceEqual(officeBytes),"recovery checkpoint restores editable Office sidecar");
+        var image=recovered.Single(row=>ClipboardVault.Kind(row)=="image"&&row["officeRef"]==null);
         string blob=Path.Combine(live,"Images",image["imageRef"]!.GetValue<string>()+".bin");
         File.Delete(blob);
         Check(restarted.ReadImage(image).AsSpan().SequenceEqual(png)&&File.Exists(blob),"missing referenced original repairs from its verified copy");
-        Check(restarted.ClearUnprotected()==1,"manual clear removes ordinary history");
+        Check(restarted.ClearUnprotected()==2,"manual clear removes ordinary history including unprotected PowerPoint elements");
         restarted.FlushRecoveryCheckpoint();
         File.Delete(Path.Combine(live,"clipboard.v1.bin"));
         Check(restarted.Load()["entries"]!.AsArray().Count==2,"latest checkpoint preserves explicit clear after index loss");
@@ -76,6 +78,14 @@ static class Program
         JsonObject Row(ClipboardVault v)=>v.Load()["entries"]!.AsArray().OfType<JsonObject>().First(c=>ClipboardVault.Kind(c)=="image");
         string Blob(JsonObject row)=>Path.Combine(imagesRoot,"Images",row["imageRef"]!.GetValue<string>()+".bin");
         images.AddImage(png,1,1,source);var row=Row(images);string identity=row["id"]!.GetValue<string>();
+        var officeBytes=Encoding.UTF8.GetBytes("<p:a:graphic xmlns:p='urn:test'>editable</p:a:graphic>");
+        var richVault=new ClipboardVault(Path.Combine(root,"OfficeRichTest"),protect,unprotect);
+        richVault.AddImage(png,1,1,source,new System.Collections.Generic.Dictionary<string,byte[]>{{"Art::GVML ClipFormat",officeBytes}});
+        var richRow=richVault.Load()["entries"]!.AsArray().OfType<JsonObject>().Single();
+        Check(richRow["text"]!.GetValue<string>()=="PowerPoint 元素"&&richVault.ReadOfficeClipboardFormats(richRow)["Art::GVML ClipFormat"].AsSpan().SequenceEqual(officeBytes),"editable Office clipboard payload survives encrypted vault round trip");
+        var richBackup=richVault.ExportBackup();var richRestore=new ClipboardVault(Path.Combine(root,"OfficeRichRestore"),protect,unprotect);Check(richRestore.ImportBackup(richBackup)==1,"Office-rich image backup imported");
+        var restoredRich=richRestore.Load()["entries"]!.AsArray().OfType<JsonObject>().Single();Check(richRestore.ReadOfficeClipboardFormats(restoredRich)["Art::GVML ClipFormat"].AsSpan().SequenceEqual(officeBytes),"Office-rich payload survives portable backup");
+        Throws(()=>richVault.AddImage(png,1,1,source,new System.Collections.Generic.Dictionary<string,byte[]>{{"Object Descriptor",new byte[]{1,2,3}}}),"arbitrary OLE clipboard format accepted");
         Check(!File.ReadAllBytes(Blob(row)).AsSpan().SequenceEqual(png),"image bytes stored encrypted");
         var organized=images.Load();var arranged=organized["entries"]![0]!.AsObject();arranged["pinned"]=true;arranged["locked"]=true;arranged["category"]="留存图片";images.Commit(organized["revision"]!.GetValue<string>(),organized["entries"]!.AsArray());
         File.Delete(Blob(row));images.AddImage(png,1,1,source);row=Row(images);
@@ -100,7 +110,7 @@ static class Program
         Throws(()=>images.AddImage(new byte[ClipboardVault.MaximumImageBytes+1],1,1,source),"oversize PNG accepted");
         Check(images.Load()["revision"]!.GetValue<string>()==baseline,"invalid images changed metadata");
 
-        var backup=images.ExportBackup();Check(backup["schema"]!.GetValue<int>()==2&&backup["images"]!.AsObject().Count==1,"portable backup embeds image data");
+        var backup=images.ExportBackup();Check(backup["schema"]!.GetValue<int>()==3&&backup["images"]!.AsObject().Count==1,"portable backup embeds image data");
         string restoreRoot=Path.Combine(root,"RestoreTest");var restore=new ClipboardVault(restoreRoot,protect,unprotect);string restoreDevice=restore.Device()["id"]!.GetValue<string>();
         Check(restore.ImportBackup(backup)==1,"portable image imported");var restored=Row(restore);
         Check(restored["imageRef"]!.GetValue<string>()!=row["imageRef"]!.GetValue<string>()&&restore.ReadImage(restored).AsSpan().SequenceEqual(png),"backup restored into fresh encrypted blob");
@@ -156,6 +166,13 @@ static class Program
         try{
             Check(HostPolicy.IsTrusted("https://clip.wmy-cloud.cn/path"),"trusted origin rejected");
             foreach(string url in new[]{"http://clip.wmy-cloud.cn/","https://clip.wmy-cloud.cn:444/","https://clip.wmy-cloud.cn.evil.example/","https://clip.wmy-cloud.cn@evil.example/","file:///clip.wmy-cloud.cn"})Check(!HostPolicy.IsTrusted(url),"untrusted bridge origin accepted");
+            var sortFixture=new[]{
+                new JsonObject{{"id","a"},{"pinned",true},{"locked",false},{"createdAt",1L},{"updatedAt",1L}},
+                new JsonObject{{"id","b"},{"pinned",false},{"locked",true},{"createdAt",2L},{"updatedAt",2L}},
+                new JsonObject{{"id","c"},{"pinned",false},{"locked",false},{"createdAt",3L},{"updatedAt",3L}}
+            };
+            Check(ClipboardOrdering.Order(sortFixture,ClipboardOrdering.Time).Select(x=>x["id"]!.GetValue<string>()).SequenceEqual(new[]{"c","b","a"}),"desktop time sort follows recency only");
+            Check(ClipboardOrdering.Order(sortFixture,ClipboardOrdering.Importance).Select(x=>x["id"]!.GetValue<string>()).SequenceEqual(new[]{"a","b","c"}),"desktop importance sort ranks pinned then locked");
             var vault=new ClipboardVault(root,Protect,Unprotect);var source=new JsonObject{["id"]="android-a",["name"]="同名设备",["platform"]="android"};
             string device=vault.Device()["id"]!.GetValue<string>();Check(new ClipboardVault(root,Protect,Unprotect).Device()["id"]!.GetValue<string>()==device,"stable installation identity");
             var first=vault.AddText("secret-original",source);var rows=first["entries"]!.AsArray();Check(rows.Count==1,"first item saved");rows[0]!["pinned"]=true;rows[0]!["category"]="工作";

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Media.Imaging;
 
@@ -16,11 +17,12 @@ static class ClipboardWrites
         data.SetData(OwnFormat,"1");
         Clipboard.SetDataObject(data,true);
     }
-    public static void WriteImage(byte[] pngBytes)
+    public static void WriteImage(byte[] pngBytes,IReadOnlyDictionary<string,byte[]>? officeFormats=null)
     {
         var image=ClipboardImages.Decode(pngBytes);
-        using var png=new MemoryStream(pngBytes);
+        var png=new MemoryStream(pngBytes,false);
         var data=new DataObject();data.SetImage(image);data.SetData(ClipboardImages.PngFormat,png,false);
+        if(officeFormats!=null&&officeFormats.Count>0)OfficeClipboardData.Restore(data,officeFormats);
         data.SetData(OwnFormat,"1");Clipboard.SetDataObject(data,true);
     }
 }

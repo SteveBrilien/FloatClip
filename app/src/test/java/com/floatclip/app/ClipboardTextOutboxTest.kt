@@ -63,4 +63,10 @@ class ClipboardTextOutboxTest {
         assertThrows(Exception::class.java){storage.load()}
         assertEquals("corrupt",File(app.filesDir,"clipboard_text_queue_v1.bin").readText())
     }
+    @Test fun disconnectedRememberedPeersDoNotBlockTheLiveFifo() {
+        val pending=listOf("phone-live","tablet-offline","desktop-live")
+        val connected=setOf("phone-live","desktop-live")
+        assertEquals(listOf("phone-live","desktop-live"),ClipboardTextOutbox.connectedPending(pending,connected))
+        assertTrue(ClipboardTextOutbox.connectedPending(listOf("tablet-offline"),connected).isEmpty())
+    }
 }

@@ -61,6 +61,8 @@ public final class ClipboardSync {
     }
     public synchronized List<PeerView> peerViews(){List<PeerView> views=new ArrayList<>();for(Map.Entry<String,Peer> p:state.peers.entrySet())if(p.getValue().device!=null)views.add(new PeerView(p.getKey(),p.getValue()));return views;}
     public synchronized Set<String> peerKeys(){return new HashSet<>(state.peers.keySet());}
+    /** Authenticated transports currently admitted by connected()/disconnected(). */
+    public synchronized Set<String> connectedPeers(){return new HashSet<>(connected);}
     public synchronized int remembered(){return state.peers.size();}
     public synchronized long applicationGrant(){return applicationGrant;}
     public synchronized boolean mayApply(Entry entry,long grant){return grant==applicationGrant&&mayApply(entry);}

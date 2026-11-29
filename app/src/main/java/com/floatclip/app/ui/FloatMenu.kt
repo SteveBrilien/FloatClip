@@ -26,6 +26,7 @@ object FloatMenu {
             isOutsideTouchable=true;elevation=dp(8).toFloat();animationStyle=0
             inputMethodMode=PopupWindow.INPUT_METHOD_NOT_NEEDED
         }
+        val sortMenu=items.isNotEmpty()&&items.all { it.startsWith("按")&&it.endsWith("排序") }
         items.forEachIndexed { index,label ->
             val destructive=label=="删除" || label.startsWith("清除") || label.startsWith("清理")
             val color=if(index==selected)p.accent else if(destructive)p.destructive else p.text
@@ -36,16 +37,19 @@ object FloatMenu {
                 background=FileUi.action(context,p,index==selected)
                 isFocusable=true;contentDescription=label;isSelected=index==selected
             }
-            val icon=when {
-                index==selected->R.drawable.ic_file_downloaded
-                label.contains("复制")->R.drawable.ic_copy_paste
-                label.contains("置顶")->R.drawable.ic_pin
-                label.contains("保护")->R.drawable.ic_lock
-                destructive->R.drawable.ic_delete
-                else->R.drawable.ic_folder
+            if(!sortMenu) {
+                val icon=when {
+                    index==selected->R.drawable.ic_file_downloaded
+                    label.contains("复制")->R.drawable.ic_copy_paste
+                    label.contains("置顶")->R.drawable.ic_pin
+                    label.contains("保护")->R.drawable.ic_lock
+                    destructive->R.drawable.ic_delete
+                    else->R.drawable.ic_folder
+                }
+                row.addView(ImageView(context).apply{setImageResource(icon);imageTintList=ColorStateList.valueOf(color);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginEnd=dp(12)})
             }
-            row.addView(ImageView(context).apply{setImageResource(icon);imageTintList=ColorStateList.valueOf(color);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginEnd=dp(12)})
             row.addView(TextView(context).apply{text=label;textSize=14f;setTextColor(color);includeFontPadding=false;maxLines=2;setPadding(0,dp(10),0,dp(10))},LinearLayout.LayoutParams(0,-2,1f))
+            if(sortMenu&&index==selected)row.addView(ImageView(context).apply{setImageResource(R.drawable.ic_file_downloaded);imageTintList=ColorStateList.valueOf(p.accent);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginStart=dp(12)})
             row.setOnClickListener{popup.dismiss();onSelect(index)}
             list.addView(row,LinearLayout.LayoutParams(-1,-2))
         }

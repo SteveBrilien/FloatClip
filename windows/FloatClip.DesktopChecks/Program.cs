@@ -144,6 +144,10 @@ static class Program
             Put(0,124);Put(4,2);Put(8,-2);Put(12,1|(32<<16));Put(16,3);Put(40,0xff0000);Put(44,0xff00);Put(48,0xff);Put(52,unchecked((int)0xff000000));pixels.CopyTo(dibV5,124);
             var v5=ClipboardImages.DecodeDib(dibV5);byte[] alpha=new byte[16];v5.CopyPixels(alpha,8,0);Check(alpha[3]==128&&v5.PixelHeight==2,"DIBV5 alpha and top-down rows preserved");
             var v5Data=new DataObject();v5Data.SetData(DataFormats.GetDataFormat(17).Name,new MemoryStream(dibV5),false);Check(ClipboardImages.Read(v5Data)?.Width==2,"native DIBV5 clipboard format captured");
+            byte[] gvml=System.Text.Encoding.UTF8.GetBytes("<p:graphicFrame xmlns:p='urn:test'>editable</p:graphicFrame>");
+            var officeData=new DataObject();officeData.SetData("Art::GVML ClipFormat",new MemoryStream(gvml),false);officeData.SetData("Object Descriptor",new MemoryStream(new byte[]{1,2,3}),false);
+            var officeCaptured=OfficeClipboardData.Capture(officeData);Check(officeCaptured.Count==1&&officeCaptured["Art::GVML ClipFormat"].SequenceEqual(gvml),"Office capture keeps editable DrawingML bytes and rejects arbitrary OLE formats");
+            var officeRestored=new DataObject();OfficeClipboardData.Restore(officeRestored,officeCaptured);var officeRoundTrip=OfficeClipboardData.Capture(officeRestored);Check(officeRoundTrip["Art::GVML ClipFormat"].SequenceEqual(gvml),"Office editable clipboard bytes survive WPF DataObject round trip");
             bool truncated=false;try{ClipboardImages.DecodeDib(dibV5[..130]);}catch(IOException){truncated=true;}Check(truncated,"truncated DIB refused before pixel allocation");
             using var updates=new DesktopUpdates(Path.Combine(dataRoot,"Updates"),_=>Task.FromResult(new FloatClip.Share.UpdateRelease(ShareUpdates.Build+1,"0.8.0","synthetic update","https://github.com/SteveBrilien/FloatClip/releases/download/test/test.zip")));
             host=new ClipboardHost(dataRoot,false,updates);host.SetPinned(true);

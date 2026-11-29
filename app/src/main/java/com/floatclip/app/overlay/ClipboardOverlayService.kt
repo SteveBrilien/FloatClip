@@ -722,6 +722,12 @@ class ClipboardOverlayService : Service() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }, LinearLayout.LayoutParams(0, dp(40), 1f))
 
+        lateinit var sortButton:ImageView
+        sortButton=iconButton(R.drawable.ic_sort, "剪贴板排序", palette.secondaryText) {
+            showClipboardSortMenu(sortButton)
+        }
+        header.addView(sortButton, LinearLayout.LayoutParams(dp(40),dp(40)))
+
         header.addView(iconButton(R.drawable.ic_delete, "全部清除，保留固定和置顶记录", palette.secondaryText) {
             clearHistory()
         }.apply { id=R.id.clipboard_clear; tooltipText="全部清除（保留固定和置顶）" }, LinearLayout.LayoutParams(dp(40),dp(40)))
@@ -1000,7 +1006,9 @@ class ClipboardOverlayService : Service() {
             }
             else -> allItems.filter { it.sourceDeviceId==activeSource }
         }
-        val items=if(activeCategory==ALL_CATEGORY)sourceItems else sourceItems.filter { it.category==activeCategory }
+        val unsorted=if(activeCategory==ALL_CATEGORY)sourceItems else sourceItems.filter { it.category==activeCategory }
+        val sortPrefs=com.floatclip.app.prefs.ClipboardSortPreferences(this)
+        val items=com.floatclip.app.prefs.ClipboardSortPreferences.sort(unsorted,sortPrefs.mode())
         val sourceName=ClipboardSources.tabs(this,allItems).firstOrNull { it.id==activeSource }?.name
         val hint=when {
             !historyLoaded -> "正在读取…"
@@ -1020,6 +1028,21 @@ class ClipboardOverlayService : Service() {
                 next==ClipboardSources.IMAGE_SCOPE || next.isNullOrEmpty() || it.sourceDeviceId==next) }
                 .take(3).forEach { ClipboardImages.prefetch(store,it) }
         },200)
+    }
+
+    private fun showClipboardSortMenu(anchor:View) {
+        val prefs=com.floatclip.app.prefs.ClipboardSortPreferences(this)
+        val selected=if(prefs.mode()==com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME)0 else 1
+        com.floatclip.app.ui.FloatMenu.show(anchor,listOf("按时间排序","按重要性排序"),selected) { index ->
+            val next=if(index==0)com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME
+                else com.floatclip.app.prefs.ClipboardSortPreferences.Mode.IMPORTANCE
+            if(next!=prefs.mode()) {
+                prefs.save(next)
+                renderEntries(false)
+                sendBroadcast(Intent(com.floatclip.app.sync.ClipboardSyncService.HISTORY_CHANGED).setPackage(packageName),
+                    "$packageName.permission.INTERNAL")
+            }
+        }
     }
 
     private fun updateOverlayImageImportAction() {

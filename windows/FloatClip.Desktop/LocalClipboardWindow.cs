@@ -55,7 +55,7 @@ public sealed partial class LocalClipboardWindow:Window
     readonly DispatcherTimer refreshTimer=new(){Interval=TimeSpan.FromMilliseconds(85)};
     string historyRevision="";
     SolidColorBrush surface=Brushes.White,text=Brushes.Black,muted=Brushes.Gray,line=Brushes.Gray,tint=Brushes.LightBlue,accent=Brushes.Blue;
-    string mode="system",source="",kindFilter="";bool dark,sourceColors=true,translucent,rendering;
+    string mode="system",source="",kindFilter="",sortMode="importance";bool dark,sourceColors=true,translucent,rendering;
     List<JsonObject>? deleted;Action? closeSwipe;
     public LocalClipboardWindow(ClipboardHost host,bool floating)
     {
@@ -77,7 +77,7 @@ public sealed partial class LocalClipboardWindow:Window
         WindowStartupLocation=WindowStartupLocation.CenterScreen;SetResourceReference(FontFamilyProperty,"FloatClip.FontFamily");SetResourceReference(FontSizeProperty,"FloatClip.Font.Body");
         Directory.CreateDirectory(prefsRoot);
         try{mode=File.ReadAllText(Path.Combine(prefsRoot,"theme.txt")).Trim();}catch{}
-        try{var p=JsonNode.Parse(File.ReadAllText(Path.Combine(prefsRoot,"clipboard-ui.json")))!;sourceColors=p["sourceColors"]?.GetValue<bool>()??true;translucent=p["translucent"]?.GetValue<bool>()??false;capture=p["capture"]?.GetValue<bool>()??true;clipFontSize=Math.Clamp(p["clipFontSize"]?.GetValue<double>()??14,12,18);cardSpacing=Math.Clamp(p["cardSpacing"]?.GetValue<double>()??8,4,18);panelWidth=Math.Clamp(p["panelWidth"]?.GetValue<double>()??520,420,8192);expandedNavigation=p["expandedNavigation"]?.GetValue<bool>()??false;showCardDetails=p["showCardDetails"]?.GetValue<bool>()??true;previewImagesOnClick=p["previewImagesOnClick"]?.GetValue<bool>()??false;}catch{}
+        try{var p=JsonNode.Parse(File.ReadAllText(Path.Combine(prefsRoot,"clipboard-ui.json")))!;sourceColors=p["sourceColors"]?.GetValue<bool>()??true;translucent=p["translucent"]?.GetValue<bool>()??false;capture=p["capture"]?.GetValue<bool>()??true;clipFontSize=Math.Clamp(p["clipFontSize"]?.GetValue<double>()??14,12,18);cardSpacing=Math.Clamp(p["cardSpacing"]?.GetValue<double>()??8,4,18);panelWidth=Math.Clamp(p["panelWidth"]?.GetValue<double>()??520,420,8192);expandedNavigation=p["expandedNavigation"]?.GetValue<bool>()??false;showCardDetails=p["showCardDetails"]?.GetValue<bool>()??true;previewImagesOnClick=p["previewImagesOnClick"]?.GetValue<bool>()??false;sortMode=ClipboardOrdering.Normalize(p["sortMode"]?.GetValue<string>());}catch{}
         Width=panelWidth;
         widthSaveTimer.Tick+=(_,_)=>{widthSaveTimer.Stop();Guard(SavePreferences);};
         SizeChanged+=(_,e)=>{
@@ -219,8 +219,21 @@ public sealed partial class LocalClipboardWindow:Window
         if(searchView.Parent is Panel oldParent)oldParent.Children.Remove(searchView);header.Children.Add(searchView);
         var filterBar=new DockPanel{LastChildFill=true,Margin=new(0,10,0,10)};
         var clearAll=Button("全部清除",ClearUnprotectedHistory);System.Windows.Automation.AutomationProperties.SetAutomationId(clearAll,"ClearUnprotected");clearAll.Margin=new(DesignTokens.Number("Space.4"),0,0,0);DesignTokens.Button(clearAll,"Toolbar");clearAll.ToolTip="清除普通记录；固定和置顶记录会保留";DockPanel.SetDock(clearAll,Dock.Right);filterBar.Children.Add(clearAll);
+        Button? sort=null;sort=IconButton("",sortMode=="time"?"按时间排序":"按重要性排序",()=>ShowSortMenu(sort!));System.Windows.Automation.AutomationProperties.SetAutomationId(sort,"ClipboardSort");DockPanel.SetDock(sort,Dock.Left);filterBar.Children.Add(sort);
         sources.Margin=new(0);if(sources.Parent is Panel parent)parent.Children.Remove(sources);filterBar.Children.Add(sources);header.Children.Add(filterBar);AttachUpdateBanner();
     }
+    void ShowSortMenu(Button anchor)
+    {
+        var menu=new ContextMenu{PlacementTarget=anchor,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom};
+        void Item(string label,string value)
+        {
+            var item=new MenuItem{Header=label,IsCheckable=true,IsChecked=sortMode==value};
+            item.Click+=(_,_)=>Guard(()=>{if(sortMode==value)return;sortMode=value;SavePreferences();Refresh(false);BuildHeader();});
+            menu.Items.Add(item);
+        }
+        Item("按时间排序","time");Item("按重要性排序","importance");menu.IsOpen=true;
+    }
+
     FrameworkElement BrandMark()
     {
         return new Image{Source=Icon,Width=DesignTokens.Number("Space.32"),Height=DesignTokens.Number("Space.32"),VerticalAlignment=VerticalAlignment.Center};
@@ -264,10 +277,12 @@ public sealed partial class LocalClipboardWindow:Window
             historyCancellation.Cancel();historyCancellation.Dispose();historyCancellation=new();
             if(list.Children.Count>0)historyPositions[historyFilterKey]=historyScroll.VerticalOffset;
             if(historyPositions.Count>32)historyPositions.Remove(historyPositions.Keys.First());
-            string filterKey=source+"|"+kindFilter+"|"+viewModel.SearchText;
+            string filterKey=source+"|"+kindFilter+"|"+viewModel.SearchText+"|"+sortMode;
             double restore=historyPositions.GetValueOrDefault(filterKey);
             historyFilterKey=filterKey;
-            list.Children.Clear();string query=viewModel.SearchText.Trim();var visible=entries.OfType<JsonObject>().Where(c=>(kindFilter.Length==0||ClipboardVault.Kind(c)==kindFilter)&&(source==""||c["source"]!["id"]!.GetValue<string>()==source)&&new[]{c["text"]?.GetValue<string>()??"",c["category"]!.GetValue<string>(),c["source"]!["name"]!.GetValue<string>(),ClipboardVault.Kind(c)=="image"?"图片 image png":"文字 text",ClipboardVault.IsPinned(c)?"置顶 pinned":"",ClipboardVault.IsLocked(c)?"固定 protected":""}.Any(v=>v.Contains(query,StringComparison.OrdinalIgnoreCase))).OrderByDescending(c=>ClipboardVault.IsPinned(c)).ThenByDescending(c=>c["updatedAt"]!.GetValue<long>()).ToList();
+            list.Children.Clear();string query=viewModel.SearchText.Trim();
+            var filtered=entries.OfType<JsonObject>().Where(c=>(kindFilter.Length==0||ClipboardVault.Kind(c)==kindFilter)&&(source==""||c["source"]!["id"]!.GetValue<string>()==source)&&new[]{c["text"]?.GetValue<string>()??"",c["category"]!.GetValue<string>(),c["source"]!["name"]!.GetValue<string>(),ClipboardVault.Kind(c)=="image"?"图片 image png":"文字 text",ClipboardVault.IsPinned(c)?"置顶 pinned":"",ClipboardVault.IsLocked(c)?"固定 protected":""}.Any(v=>v.Contains(query,StringComparison.OrdinalIgnoreCase)));
+            var visible=ClipboardOrdering.Order(filtered,sortMode);
             visibleHistory=visible;historyOwn=own;
             AppendHistoryPage();
             // Restore prior scroll lazily; at most one page is appended per dispatcher turn.
@@ -303,7 +318,7 @@ public sealed partial class LocalClipboardWindow:Window
         using var stream=new MemoryStream(bytes);var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
         if(decodeWidth>0)image.DecodePixelWidth=decodeWidth;image.StreamSource=stream;image.EndInit();image.Freeze();return image;
     }
-    void CopyImage(JsonObject clip){host.CopyImageByUser(vault.ReadImage(clip));CopiedFeedback(clip["id"]!.GetValue<string>());}
+    void CopyImage(JsonObject clip){host.CopyImageByUser(vault.ReadImage(clip),vault.ReadOfficeClipboardFormats(clip));CopiedFeedback(clip["id"]!.GetValue<string>());}
     void SaveImage(JsonObject clip){var dialog=new SaveFileDialog{FileName="FloatClip-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".png",Filter="PNG 图片 (*.png)|*.png",OverwritePrompt=true,InitialDirectory=host.Storage.DefaultSavePath};if(dialog.ShowDialog(this)==true)File.WriteAllBytes(dialog.FileName,vault.ReadImage(clip));}
     static string PreviewText(string value)
     {
@@ -441,7 +456,7 @@ public sealed partial class LocalClipboardWindow:Window
         });DockPanel.SetDock(button,Dock.Right);row.Children.Add(button);row.Children.Add(new TextBlock{Text=restore.Count==1?"记录已删除":$"已清除 {restore.Count} 条记录",Foreground=muted,VerticalAlignment=VerticalAlignment.Center});undo.Child=row;
     }
     void Edit(string id,Action<JsonObject>? edit){var snap=vault.Load();var clips=snap["entries"]!.AsArray();var c=clips.OfType<JsonObject>().FirstOrDefault(n=>n["id"]!.GetValue<string>()==id);if(c==null)return;if(edit==null)clips.Remove(c);else{edit(c);c["updatedAt"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();}vault.Commit(snap["revision"]!.GetValue<string>(),clips);Refresh();}
-    void SavePreferences(){File.WriteAllText(Path.Combine(prefsRoot,"theme.txt"),mode);File.WriteAllText(Path.Combine(prefsRoot,"clipboard-ui.json"),new JsonObject{["sourceColors"]=sourceColors,["translucent"]=translucent,["capture"]=capture,["clipFontSize"]=clipFontSize,["cardSpacing"]=cardSpacing,["panelWidth"]=panelWidth,["expandedNavigation"]=expandedNavigation,["showCardDetails"]=showCardDetails,["previewImagesOnClick"]=previewImagesOnClick}.ToJsonString());}
+    void SavePreferences(){File.WriteAllText(Path.Combine(prefsRoot,"theme.txt"),mode);File.WriteAllText(Path.Combine(prefsRoot,"clipboard-ui.json"),new JsonObject{["sourceColors"]=sourceColors,["translucent"]=translucent,["capture"]=capture,["clipFontSize"]=clipFontSize,["cardSpacing"]=cardSpacing,["panelWidth"]=panelWidth,["expandedNavigation"]=expandedNavigation,["showCardDetails"]=showCardDetails,["previewImagesOnClick"]=previewImagesOnClick,["sortMode"]=sortMode}.ToJsonString());}
     void FullText(string id,string value)
     {
         string key="text:"+id;if(ActivateAuxiliary(key))return;

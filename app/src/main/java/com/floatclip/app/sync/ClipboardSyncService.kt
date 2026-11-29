@@ -324,27 +324,30 @@ class ClipboardSyncService: Service() {
         val policy=prefs.policy()
         // The receiver's consent and identity must be fully negotiated before we
         // allocate a new core event: otherwise a queued item might be acknowledged by nobody.
-        val readyPeers=engine.peerViews().any { it.enabled && it.receive && authorized(it.key) }
+        val connectedPeers=engine.connectedPeers()
+        val readyPeers=engine.peerViews().any { it.enabled && it.receive && authorized(it.key) && it.key in connectedPeers }
         if(!readyPeers)return
         for(i in 0..1) {
             val head=textQueue.firstOrNull()?:return
             if(head.sendGeneration!=policy.sendGeneration) {
                 clearTextQueue();return
             }
-            if(engine.pendingPeers(System.currentTimeMillis()).isNotEmpty())return
+            val now=System.currentTimeMillis()
+            // A remembered but currently offline peer must not freeze the live FIFO for
+            // every connected device. The core still retains that peer's latest pending
+            // value; later dispatches replace it with the newest clipboard state.
+            val connectedPending=ClipboardTextOutbox.connectedPending(engine.pendingPeers(now),connectedPeers)
             if(head.dispatched) {
-                if(ackedId?.toString()==head.syncId) {
-                    // Retire only after the receiver(s) have committed history and
-                    // acknowledged the exact frame. Expiry must not look like an ACK.
+                if(ackedId?.toString()==head.syncId && connectedPending.isEmpty()) {
+                    // All currently connected recipients committed this exact frame.
                     updateTextQueue(textQueue.drop(1))
                     continue
                 }
-                // The existing core can expire its single pending entry after 5 min.
-                // The encrypted journal never drops unacknowledged content: retry
-                // that head as a fresh, idempotent-by-content event when eligible.
-                if(System.currentTimeMillis()-head.lastSentAt < ClipboardSync.RETRY_TTL)return
-            }
-            val now=System.currentTimeMillis()
+                if(connectedPending.isNotEmpty())return
+                // If the only recipient disappeared before ACK, preserve the journal
+                // and retry when a trusted session becomes ready or the core TTL elapses.
+                if(ackedId==null && now-head.lastSentAt < ClipboardSync.RETRY_TTL)return
+            } else if(connectedPending.isNotEmpty())return
             val sent=engine.copied(head.text,now,false) ?: return
             updateTextQueue(textQueue.toList().mapIndexed{index,item ->
                 if(index==0)item.copy(dispatched=true,syncId=sent.id.toString(),lastSentAt=now) else item

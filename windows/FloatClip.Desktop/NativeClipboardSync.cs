@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -16,6 +17,7 @@ namespace FloatClip.Desktop;
 /** Owns trusted LAN sessions independently of any device/settings window. No clipboard polling. */
 public sealed class NativeClipboardSync: IDisposable
 {
+    internal const int DirectListenerPort=24582;
     sealed class PersistenceFailure:IOException {public PersistenceFailure(Exception problem):base("本机共享数据未保存",problem){}}
     sealed class Options
     {
@@ -77,6 +79,12 @@ public sealed class NativeClipboardSync: IDisposable
     public event Action<Session>? SessionOpened;
     public int ConnectedCount=>links.Where(pair=>pair.Value.Ready).Select(pair=>pairs.Describe(pair.Key)?.DeviceId?.ToString()??pair.Key).Distinct().Count();
     public string? ConnectionTransport(string key)=>links.TryGetValue(key,out var link)&&link.Ready?link.Kind:null;
+    public void SetDirectEndpoint(string relationKey,string address,int port,string path)
+    {
+        if(pairs.GetByKey(relationKey).Length!=32)throw new IOException("设备授权不存在");
+        if(!IPAddress.TryParse(address,out var ip)||!Enum.TryParse<DirectPath>(path,true,out var directPath))throw new IOException("直连地址无效");
+        pairs.RememberDirectEndpoint(relationKey,new DirectEndpoint(ip,port,directPath));blocked.TryRemove(relationKey,out _);Signal();
+    }
     public PairStore Pairing=>pairs;
     public DesktopTransfers Transfers{get;}
     public FileCatalog Files{get;}
@@ -501,15 +509,42 @@ public sealed class NativeClipboardSync: IDisposable
             key=pairs.KeyForPin(pin)??throw new IOException("设备授权未保存");
             if(!enabled||disposed||pairs.GetByKey(key).Length!=32){session.Dispose();return;}
             AttachSession(key,session,"lan");added=links.TryGetValue(key,out var attached)&&ReferenceEquals(attached.Session,session)?attached:null;
+            // Discovery found a route, but it is not part of trust. If the peer is a
+            // newer FloatClip build with the authenticated direct listener, upgrade
+            // immediately and remember the endpoint. Older peers simply stay on LAN.
+            if(added!=null)
+            {
+                var directEndpoint=new DirectEndpoint(device.Address,DirectListenerPort,DirectPath.Lan);
+                try{await ConnectDirect(key,directEndpoint,cancel.Token);}catch(OperationCanceledException)when(cancellation.IsCancellationRequested){throw;}catch{}
+            }
         }
         catch(PairingAuthorizationException){if(added!=null&&key!=null)Remove(key,added);if(key!=null)blocked[key]=0;SetStatus("设备授权已失效，需要重新核对");throw;}
         catch{if(added!=null&&key!=null)Remove(key,added);throw;}
         finally{connecting.TryRemove(attemptKey,out _);}
     }
+    async Task<bool> ConnectDirect(string key,DirectEndpoint endpoint,CancellationToken cancellation)
+    {
+        string attemptKey="direct:"+key;if(!connecting.TryAdd(attemptKey,0))return false;Session? session=null;DirectTcpTransport.Link? direct=null;
+        try
+        {
+            if(disposed||!enabled||!Automatic||pairs.GetByKey(key).Length!=32)return false;
+            if(links.TryGetValue(key,out var existing)&&existing.Kind.StartsWith("DIRECT-",StringComparison.Ordinal))return true;
+            byte[] token=pairs.GetByKey(key);direct=await DirectTcpTransport.ConnectAsync(endpoint,token,1800,cancellation);
+            if(disposed||!enabled||!Automatic||pairs.GetByKey(key).Length!=32){direct.Dispose();return false;}
+            var captured=direct;session=new Session(captured.Stream,captured.Dispose,cache,true,true);direct=null;
+            AttachSession(key,session,endpoint.Label);
+            bool admitted=links.TryGetValue(key,out var attached)&&ReferenceEquals(attached.Session,session);
+            if(admitted){pairs.RememberDirectEndpoint(key,endpoint,captured.HandshakeMilliseconds);Trace("direct-endpoint-ready",new{path=endpoint.Label,handshakeMs=captured.HandshakeMilliseconds});return true;}
+            session.Dispose();return false;
+        }
+        catch(OperationCanceledException){session?.Dispose();direct?.Dispose();throw;}
+        catch(IOException){session?.Dispose();direct?.Dispose();return false;}
+        finally{connecting.TryRemove(attemptKey,out _);}
+    }
     void AttachSession(string key,Session session,string kind)
     {
         Trace("transport-admitted",new{kind});
-        int priority=kind=="wifi-direct"?3:kind=="lan"?2:1;
+        int priority=kind.StartsWith("DIRECT-",StringComparison.Ordinal)?4:kind=="wifi-direct"?3:kind=="lan"?2:1;
         Link link;
         lock(linkGate)
         {
@@ -530,7 +565,7 @@ public sealed class NativeClipboardSync: IDisposable
             try
             {
                 engine.Accept(key,frame,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                if(frame.Type==SyncProtocol.Hello&&engine.Snapshot().Peers.TryGetValue(key,out var peer)&&peer.Device!=null){pairs.RememberDevice(key,peer.Device);link.Ready=true;if(session.CatalogEnabled)Files.Publish(key);TrySendImage(key);Trace("hello-ready",new{kind,send=peer.Send,receive=peer.Receive,catalog=session.CatalogEnabled});SetStatus(ConnectedCount+" 台设备同步就绪 · "+(kind=="bluetooth"?"蓝牙加密连接":kind=="wifi-direct"?"Wi-Fi 直连":"局域网加密共享"));}
+                if(frame.Type==SyncProtocol.Hello&&engine.Snapshot().Peers.TryGetValue(key,out var peer)&&peer.Device!=null){pairs.RememberDevice(key,peer.Device);link.Ready=true;if(session.CatalogEnabled)Files.Publish(key);TrySendImage(key);Trace("hello-ready",new{kind,send=peer.Send,receive=peer.Receive,catalog=session.CatalogEnabled});SetStatus(ConnectedCount+" 台设备同步就绪 · "+(kind.StartsWith("DIRECT-",StringComparison.Ordinal)?kind:kind=="bluetooth"?"蓝牙加密连接":kind=="wifi-direct"?"Wi-Fi 直连":"局域网加密共享"));}
             }
             catch(PersistenceFailure){Remove(key,link);SetStatus("本机保存失败，内容尚未确认送达；存储恢复后将重试连接");Signal();}
             catch(Exception e){Trace("sync-rejected",new{error=e.GetType().Name});blocked[key]=0;Remove(key,link);SetStatus("设备身份或同步校验失败，请重新核对授权");}
@@ -567,7 +602,7 @@ public sealed class NativeClipboardSync: IDisposable
             catalogFile?.Invoke(offer,path,outgoing);
         };
         session.FileFailed=message=>{if(!Active())return;imageSending.TryRemove(key,out _);catalogFailure?.Invoke(message);};
-        session.Failure=error=>{imageSending.TryRemove(key,out _);SetStatus(kind=="bluetooth"?"蓝牙连接结束，等待下次同步":"连接中断，等待自动重连");};
+        session.Failure=error=>{imageSending.TryRemove(key,out _);SetStatus(kind.StartsWith("DIRECT-",StringComparison.Ordinal)?kind+" 已断开，等待自动重连":kind=="bluetooth"?"蓝牙连接结束，等待下次同步":"连接中断，等待自动重连");};
         try
         {
             engine.Connected(key);
@@ -594,11 +629,20 @@ public sealed class NativeClipboardSync: IDisposable
                 if(enabled&&Automatic)
                 {
                     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,OperationToken);
-                    string[] pending=pairs.Pins().Where(pin=>{string? key=pairs.KeyForPin(pin);return key!=null&&(!links.TryGetValue(key,out var current)||current.Kind!="lan")&&!blocked.ContainsKey(key);}).ToArray();
+                    var snapshot=engine.Snapshot();
+                    var directTargets=pairs.Keys().Select(key=>(Key:key,Endpoint:pairs.GetDirectEndpoint(key)))
+                        .Where(row=>row.Endpoint!=null&&!blocked.ContainsKey(row.Key)&&(!links.TryGetValue(row.Key,out var current)||current.Priority<4)&&(!snapshot.Peers.TryGetValue(row.Key,out var peer)||peer.Enabled)).ToArray();
+                    bool found=directTargets.Length>0&&(await Task.WhenAll(directTargets.Select(async row=>
+                    {
+                        try{return await ConnectDirect(row.Key,row.Endpoint!,attempt.Token);}catch(OperationCanceledException)when(lifetime.IsCancellationRequested){throw;}catch{return false;}
+                    }))).Any(value=>value);
+
+                    string[] pending=pairs.Pins().Where(pin=>{string? key=pairs.KeyForPin(pin);return key!=null&&(!links.TryGetValue(key,out var current)||current.Kind!="lan"&&current.Kind!="wifi-direct"&&!current.Kind.StartsWith("DIRECT-",StringComparison.Ordinal))&&!blocked.ContainsKey(key);}).ToArray();
                     if(pending.Length>0)
                     {
-                        bool found=false;string? selected;lock(optionsGate)selected=options.SelectedAdapter;
-                        // Automatic discovery is limited to Wi-Fi or the physical adapter explicitly chosen during pairing.
+                        string? selected;lock(optionsGate)selected=options.SelectedAdapter;
+                        // LAN discovery is optional. Known direct endpoints above are tried first and
+                        // continue to work when campus Wi-Fi suppresses UDP/mDNS-style discovery.
                         foreach(var network in Nearby.Networks().Where(n=>n.Wireless||selected!=null&&n.AdapterId==selected))
                         {
                             if(!enabled||!Automatic)break;
@@ -614,9 +658,9 @@ public sealed class NativeClipboardSync: IDisposable
                             catch(OperationCanceledException)when(lifetime.IsCancellationRequested){throw;}
                             catch{/* Physical network may have disappeared. */}
                         }
-                        failures=found?0:Math.Min(failures+1,5);
-                        delay=Math.Min(30000,1000*(1<<failures))+Random.Shared.Next(0,800);
                     }
+                    bool attempted=directTargets.Length>0||pending.Length>0;
+                    if(attempted){failures=found?0:Math.Min(failures+1,5);delay=Math.Min(30000,1000*(1<<failures))+Random.Shared.Next(0,800);}
                 }
                 await wake.WaitAsync(TimeSpan.FromMilliseconds(delay),lifetime.Token);
             }
@@ -636,7 +680,7 @@ public sealed class NativeClipboardSync: IDisposable
                     foreach(string key in links.Keys){engine.Retry(key,now);TrySendImage(key);}
                     string[] imagePeers;lock(imageGate){var p=imageState.Pending;imagePeers=p==null||now-p.QueuedAt>SyncProtocol.RetryTtl?Array.Empty<string>():p.Peers.ToArray();}
                     var pending=engine.PendingPeers(now).Concat(imagePeers).Where(key=>!links.ContainsKey(key)).Distinct().ToArray();
-                    if(Automatic&&pending.Length>0){EnsureBluetooth();bluetooth?.Nudge(pending);}
+                    if(Automatic&&pending.Length>0){EnsureBluetooth();bluetooth?.Nudge(pending);if(pending.Any(key=>pairs.GetDirectEndpoint(key)!=null))Signal();}
                 }
                 catch{SetStatus("共享状态未保存，请检查本机存储");}
             }

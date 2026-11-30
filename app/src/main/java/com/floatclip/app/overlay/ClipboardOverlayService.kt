@@ -725,6 +725,10 @@ class ClipboardOverlayService : Service() {
         lateinit var sortButton:ImageView
         sortButton=iconButton(R.drawable.ic_sort, "剪贴板排序", palette.secondaryText) {
             showClipboardSortMenu(sortButton)
+        }.apply {
+            // Keep the sort entry explicit in the floating clipboard as well; it
+            // shares the same preference with the full app.
+            tooltipText="剪贴板排序"
         }
         header.addView(sortButton, LinearLayout.LayoutParams(dp(40),dp(40)))
 
@@ -1031,18 +1035,69 @@ class ClipboardOverlayService : Service() {
     }
 
     private fun showClipboardSortMenu(anchor:View) {
+        if(!panelOpen)return
+        val panel=panelView?:return
+        dismissEntryActionLayer(animated=false)
+        panel.dragEnabled=false
+        val palette=themeProvider.palette()
         val prefs=com.floatclip.app.prefs.ClipboardSortPreferences(this)
-        val selected=if(prefs.mode()==com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME)0 else 1
-        com.floatclip.app.ui.FloatMenu.show(anchor,listOf("按时间排序","按重要性排序"),selected) { index ->
-            val next=if(index==0)com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME
-                else com.floatclip.app.prefs.ClipboardSortPreferences.Mode.IMPORTANCE
-            if(next!=prefs.mode()) {
-                prefs.save(next)
-                renderEntries(false)
-                sendBroadcast(Intent(com.floatclip.app.sync.ClipboardSyncService.HISTORY_CHANGED).setPackage(packageName),
-                    "$packageName.permission.INTERNAL")
-            }
+        val current=prefs.mode()
+        val layer=FrameLayout(this).apply {
+            isClickable=true
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { dismissEntryActionLayer() }
         }
+        val sheet=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(5),dp(5),dp(5),dp(5))
+            background=entryMenuBackground(palette)
+            isClickable=true
+        }
+        fun row(label:String,mode:com.floatclip.app.prefs.ClipboardSortPreferences.Mode) {
+            val selected=current==mode
+            sheet.addView(LinearLayout(this).apply {
+                orientation=LinearLayout.HORIZONTAL
+                gravity=Gravity.CENTER_VERTICAL
+                minimumHeight=dp(44)
+                setPadding(dp(10),0,dp(10),0)
+                background=android.graphics.drawable.StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed),roundedBackground(withAlpha(accentColor(palette),35),9f))
+                    addState(intArrayOf(),roundedBackground(if(selected)selectedTabBackground(palette) else Color.TRANSPARENT,9f))
+                }
+                addView(TextView(this@ClipboardOverlayService).apply {
+                    text=label;textSize=14f;includeFontPadding=false
+                    setTextColor(if(selected)accentColor(palette) else palette.primaryText)
+                    gravity=Gravity.CENTER_VERTICAL
+                },LinearLayout.LayoutParams(0,dp(44),1f))
+                if(selected)addView(ImageView(this@ClipboardOverlayService).apply {
+                    setImageResource(R.drawable.ic_file_downloaded)
+                    imageTintList=ColorStateList.valueOf(accentColor(palette))
+                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginStart=dp(8)})
+                contentDescription=label;isSelected=selected
+                setOnClickListener {
+                    if(mode!=prefs.mode())prefs.save(mode)
+                    dismissEntryActionLayer(animated=false)
+                    renderEntries(false)
+                    sendBroadcast(Intent(com.floatclip.app.sync.ClipboardSyncService.HISTORY_CHANGED).setPackage(packageName),
+                        "$packageName.permission.INTERNAL")
+                }
+            },LinearLayout.LayoutParams(-1,dp(44)))
+        }
+        row("按时间排序",com.floatclip.app.prefs.ClipboardSortPreferences.Mode.TIME)
+        row("按重要性排序",com.floatclip.app.prefs.ClipboardSortPreferences.Mode.IMPORTANCE)
+        val menuWidth=min(dp(168),panel.width-dp(20))
+        sheet.measure(View.MeasureSpec.makeMeasureSpec(menuWidth,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+        val panelLocation=IntArray(2);val anchorLocation=IntArray(2)
+        panel.getLocationOnScreen(panelLocation);anchor.getLocationOnScreen(anchorLocation)
+        val top=(anchorLocation[1]-panelLocation[1]+anchor.height+dp(4))
+            .coerceIn(dp(8),max(dp(8),panel.height-sheet.measuredHeight-dp(8)))
+        layer.addView(sheet,FrameLayout.LayoutParams(menuWidth,sheet.measuredHeight,Gravity.TOP or Gravity.END).apply {
+            topMargin=top;marginEnd=dp(8)
+        })
+        panel.addView(layer,FrameLayout.LayoutParams(-1,-1))
+        entryActionLayer=layer
+        updateMenuOutsideWatch(true)
     }
 
     private fun updateOverlayImageImportAction() {

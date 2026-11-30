@@ -101,8 +101,9 @@ class ClipboardSyncService: Service() {
     internal fun declineDirectTransfer(peer:String,id:String) = direct.decline(peer,id)
     private var bluetooth: BluetoothSyncTransport?=null
     private var bluetoothPairing: BluetoothPairHost?=null
+    private var directHost: DirectSyncHost?=null
     private val trustListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ -> if(!closing)actor.execute {
-        if(::engine.isInitialized) { for(key in engine.peerKeys())if(!authorized(key)){links.remove(key)?.close();engine.forget(key);dropImagePeer(key)} };refreshUi()
+        if(::engine.isInitialized) { for(key in engine.peerKeys())if(!authorized(key)){links.remove(key)?.close();engine.forget(key);dropImagePeer(key)} };refreshDirectHost();refreshUi()
     }}
     private fun authorized(key: String)=trust.getBoolean("peer-"+key,false)
     private var pairRequest: Consumer<Boolean>?=null
@@ -205,7 +206,7 @@ class ClipboardSyncService: Service() {
                 configureEngine();setStatus("等待已授权设备 · Android 11 后台读取受系统限制")
                 refreshBluetooth()
                 scheduleMaintenance(RETRY_SECONDS)
-                refreshHosts()
+                refreshHosts();refreshDirectHost()
             }.onFailure {setStatus("无法读取共享状态，请保留数据后检查存储");pauseImmediately()}
         }
         clipboard.addPrimaryClipChangedListener(clipListener)
@@ -223,7 +224,7 @@ class ClipboardSyncService: Service() {
             actor.execute{refreshBluetoothPairing()}
             actor.schedule({if(!closing&&pairingUntil==until){bluetoothPairing?.close();bluetoothPairing=null;if(links.isEmpty())setStatus("等待已授权设备自动连接")}},90,TimeUnit.SECONDS)
         }
-        actor.execute {if(::engine.isInitialized&&!closing){runCatching{configureEngine();refreshHosts();refreshBluetooth();refreshBluetoothPairing()}.onFailure{setStatus("共享配置未保存，已暂停");pauseImmediately()}}}
+        actor.execute {if(::engine.isInitialized&&!closing){runCatching{configureEngine();refreshHosts();refreshDirectHost();refreshBluetooth();refreshBluetoothPairing()}.onFailure{setStatus("共享配置未保存，已暂停");pauseImmediately()}}}
         return if (prefs.keepAlive()) START_STICKY else START_NOT_STICKY
     }
     private var maintenance: java.util.concurrent.ScheduledFuture<*>? = null
@@ -392,7 +393,7 @@ class ClipboardSyncService: Service() {
             }.onFailure{setStatus("图片已保存在本机，但跨设备同步尚未完成")}
         }
     }
-    private fun SignalLocalReconnect(){refreshHosts();refreshBluetooth()}
+    private fun SignalLocalReconnect(){refreshHosts();refreshDirectHost();refreshBluetooth()}
     private fun persistPendingImage(value:ClipboardImageSyncStorage.Pending?) {
         check(imageStorageHealthy){"图片同步状态不可写"}
         imageStorage.save(value);pendingImage=value
@@ -498,6 +499,7 @@ class ClipboardSyncService: Service() {
         bluetoothPairing?.close();bluetoothPairing=null
         actor.execute {
             for(host in hosts.values.toList())host.close();hosts.clear()
+            directHost?.close();directHost=null
             bluetooth?.close();bluetooth=null
             for((key,link) in links.entries.toList()){
                 FileRuntime.get(this@ClipboardSyncService).disconnected(key,link.session)
@@ -509,7 +511,7 @@ class ClipboardSyncService: Service() {
     fun resumeConnections(){
         if(closing||!prefs.enabled())return
         prefs.saveConnectionsPaused(false)
-        actor.execute {if(!closing&&!paused&&::engine.isInitialized){refreshHosts();refreshBluetooth();refreshBluetoothPairing();retrySoon();setStatus("共享连接已恢复 · 正在连接已授权设备");refreshUi()}}
+        actor.execute {if(!closing&&!paused&&::engine.isInitialized){refreshHosts();refreshDirectHost();refreshBluetooth();refreshBluetoothPairing();retrySoon();setStatus("共享连接已恢复 · 正在连接已授权设备");refreshUi()}}
     }
     fun pauseImmediately(){
         if(closing)return
@@ -517,7 +519,7 @@ class ClipboardSyncService: Service() {
         paused=true;pairingUntil=0;pairRequest?.accept(false);pairRequest=null
         bluetoothPairing?.close();bluetoothPairing=null
         for((key,link) in links){FileRuntime.get(this).disconnected(key,link.session);link.close()};links.clear()
-        actor.execute{for(host in hosts.values)host.close();hosts.clear();bluetooth?.close();bluetooth=null;if(::engine.isInitialized)runCatching{engine.configure(false,prefs.sending(),prefs.receiving(),prefs.applying())}}
+        actor.execute{for(host in hosts.values)host.close();hosts.clear();directHost?.close();directHost=null;bluetooth?.close();bluetooth=null;if(::engine.isInitialized)runCatching{engine.configure(false,prefs.sending(),prefs.receiving(),prefs.applying())}}
         setStatus("共享已暂停")
     }
     /** User file requests and a changed local shelf can wake a trusted short connection. */
@@ -525,7 +527,7 @@ class ClipboardSyncService: Service() {
         actor.execute {
             if(closing || paused || prefs.connectionsPaused() || !prefs.enabled())return@execute
             if(peer!=null && !authorized(peer))return@execute
-            refreshHosts();refreshBluetooth()
+            refreshHosts();refreshDirectHost();refreshBluetooth()
             if(prefs.reconnect())bluetooth?.nudge(peer?.let{setOf(it)})
         }
     }
@@ -593,14 +595,15 @@ class ClipboardSyncService: Service() {
             override fun attached(session: ShareSession){actor.execute {
                 if(closing||paused||!prefs.enabled()||prefs.connectionsPaused()||!authorized(peer)||session.isClosed||(!replaceExisting&&!prefs.reconnect())){session.close();return@execute}
                 val previous=links[peer]
-                if(previous!=null&&(!replaceExisting||previous.session.hasActiveFile()||previous.kind=="wifi-direct")){session.close();return@execute}
+                fun priority(value:String)=when(value){"wifi-direct"->4;"direct"->3;"lan"->2;else->1}
+                if(previous!=null&&(!replaceExisting||previous.session.hasActiveFile()||priority(previous.kind)>=priority(kind))){session.close();return@execute}
                 // Publish ownership only after admission. A rejected Bluetooth candidate
                 // must never invalidate callbacks belonging to the existing LAN session.
                 connectionTokens[peer]=token
                 if(previous!=null){FileRuntime.get(this@ClipboardSyncService).disconnected(peer,previous.session);links.remove(peer,previous);previous.close()}
                 links[peer]=Link(peer,session,kind)
                 FileRuntime.get(this@ClipboardSyncService).attach(peer,session,kind){!closing&&!paused&&!prefs.connectionsPaused()&&prefs.enabled()&&authorized(peer)&&connectionTokens[peer]==token&&engine.peerViews().none{it.key==peer&&!it.enabled}}
-                runCatching{configureEngine();engine.connected(peer);setStatus("${links.size} 台设备已连接 · 加密共享")}.onFailure{links.remove(peer)?.close();setStatus("设备授权状态未保存")}
+                runCatching{configureEngine();engine.connected(peer);setStatus("${links.size} 台设备已连接 · "+when(kind){"direct"->"端到端直连";"wifi-direct"->"Wi-Fi 直连";"bluetooth"->"蓝牙加密共享";else->"局域网加密共享"})}.onFailure{links.remove(peer)?.close();setStatus("设备授权状态未保存")}
             }}
             override fun sync(frame: ShareWire.Frame){if(!closing)actor.execute{if(!closing&&!paused&&prefs.enabled()&&!prefs.connectionsPaused()&&(frame.type!=ClipboardSync.CLIP||prefs.receiving())&&authorized(peer)&&connectionTokens[peer]==token)runCatching{
                 configureEngine();engine.accept(peer,frame,System.currentTimeMillis())
@@ -652,7 +655,15 @@ class ClipboardSyncService: Service() {
             }}
         }
     }
-    private fun refreshNetwork(){if(!closing)actor.execute{if(::engine.isInitialized)refreshHosts()}}
+    private fun refreshDirectHost(){
+        val allowed=!closing&&!paused&&prefs.enabled()&&!prefs.connectionsPaused()&&prefs.reconnect()&&credentials.keys().isNotEmpty()
+        if(!allowed){directHost?.close();directHost=null;return}
+        if(directHost!=null)return
+        val host=DirectSyncHost(File(cacheDir,"sync-files"),{key->if(authorized(key))credentials.get(key)?.token else null},{key->peerMessages(key,true,"direct")},{message->if(!closing)actor.execute{directHost?.close();directHost=null;if(links.isEmpty())setStatus(message);actor.schedule({if(!closing)refreshDirectHost()},3,TimeUnit.SECONDS)}})
+        directHost=host
+        if(!host.start()){directHost=null;host.close()}
+    }
+    private fun refreshNetwork(){if(!closing)actor.execute{if(::engine.isInitialized){refreshHosts();refreshDirectHost()}}}
     private fun refreshHosts(){
         if(closing||paused||!prefs.enabled()||prefs.connectionsPaused())return
         // Enumerate only the phone's Wi-Fi/hotspot interfaces; never probe address ranges or change routes.
@@ -703,6 +714,7 @@ class ClipboardSyncService: Service() {
         if(registered){unregisterReceiver(hotspotReceiver);unregisterReceiver(bluetoothReceiver);runCatching{networkManager.unregisterNetworkCallback(networkCallback)}}
         bluetoothPairing?.close();bluetoothPairing=null
         bluetooth?.close();bluetooth=null
+        directHost?.close();directHost=null
         for(host in hosts.values.toList())host.close();for(link in links.values)link.close();links.clear();actor.shutdownNow();SyncRuntime.detach(this)
         if(SyncKeepAliveScheduler.shouldRun(this))SyncKeepAliveScheduler.schedule(this)
         FloatClipForeground.leave(this)

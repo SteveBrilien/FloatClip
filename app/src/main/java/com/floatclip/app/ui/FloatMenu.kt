@@ -21,12 +21,16 @@ object FloatMenu {
             background=FileUi.shape(context,p.surface,p.border,16)
         }
         val scroll=ScrollView(context).apply { isVerticalScrollBarEnabled=false;addView(list) }
-        val popup=PopupWindow(scroll,dp(224).coerceAtMost(context.resources.displayMetrics.widthPixels-dp(32)),ViewGroup.LayoutParams.WRAP_CONTENT,true).apply {
+        val sortMenu=items.isNotEmpty()&&items.all { it.startsWith("按")&&it.endsWith("排序") }
+        // Sorting has only two short Chinese labels. The generic 224dp action menu
+        // looked oversized on phones, so keep this menu compact without changing
+        // widths used by file/clipboard action menus.
+        val requestedWidth=if(sortMenu)dp(168) else dp(224)
+        val popup=PopupWindow(scroll,requestedWidth.coerceAtMost(context.resources.displayMetrics.widthPixels-dp(32)),ViewGroup.LayoutParams.WRAP_CONTENT,true).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable=true;elevation=dp(8).toFloat();animationStyle=0
             inputMethodMode=PopupWindow.INPUT_METHOD_NOT_NEEDED
         }
-        val sortMenu=items.isNotEmpty()&&items.all { it.startsWith("按")&&it.endsWith("排序") }
         items.forEachIndexed { index,label ->
             val destructive=label=="删除" || label.startsWith("清除") || label.startsWith("清理")
             val color=if(index==selected)p.accent else if(destructive)p.destructive else p.text

@@ -20,7 +20,8 @@ android {
     // Keep the installed Share update identity; namespace only locates reused classes.
     signingConfigs {
         getByName("debug") {
-            storeFile = rootProject.file(".toolchains/nearby-probe/debug.keystore")
+            storeFile = System.getenv("FLOATCLIP_DEBUG_KEYSTORE")?.takeIf { it.isNotBlank() }?.let(::file)
+                ?: rootProject.file(".toolchains/nearby-probe/debug.keystore")
         }
     }
 

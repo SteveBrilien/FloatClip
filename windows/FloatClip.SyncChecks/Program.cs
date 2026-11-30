@@ -57,6 +57,14 @@ static class Program
         var btServer=TransportCrypto.Records.Server(btMaterial);Yes(btServer.Open(File.ReadAllBytes(Path.Combine(args[0],"bt-c2s-record.bin"))).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(args[0],"bt-payload.bin"))));
         var btClient=TransportCrypto.Records.Client(btMaterial);Yes(btClient.Open(File.ReadAllBytes(Path.Combine(args[0],"bt-s2c-record.bin"))).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(args[0],"bt-reply.bin"))));
         Reject(()=>btServer.Open(File.ReadAllBytes(Path.Combine(args[0],"bt-c2s-record.bin"))));
+        var directEndpoint=new DirectEndpoint(System.Net.IPAddress.Loopback,24582,DirectPath.P2P);Yes(directEndpoint.Label=="DIRECT-P2P"&&DirectEndpoint.Parse(directEndpoint.Encode())==directEndpoint);
+        using(var directListener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0))
+        {
+            directListener.Start();var endpoint=new DirectEndpoint(System.Net.IPAddress.Loopback,((System.Net.IPEndPoint)directListener.LocalEndpoint).Port,DirectPath.P2P);
+            Exception? directError=null;var directServer=System.Threading.Tasks.Task.Run(()=>{try{using var accepted=directListener.AcceptTcpClient();using var link=DirectTcpTransport.Accept(accepted,key=>key==Convert.ToHexString(TransportCrypto.Relation(btToken)).ToLowerInvariant()?btToken:null,2000,DirectPath.P2P);var frame=Wire.Read(link.Stream)??throw new IOException("direct frame missing");Wire.Write(link.Stream,new(SyncProtocol.Pong,frame.Id,frame.Data));Yes(link.RelationKey==Convert.ToHexString(TransportCrypto.Relation(btToken)).ToLowerInvariant());}catch(Exception e){directError=e;}});
+            using(var link=DirectTcpTransport.ConnectAsync(endpoint,btToken,2000).GetAwaiter().GetResult()){Guid id=Guid.NewGuid();Wire.Write(link.Stream,new(SyncProtocol.Ping,id,Array.Empty<byte>()));var response=Wire.Read(link.Stream)??throw new IOException("direct response missing");Yes(response.Type==SyncProtocol.Pong&&response.Id==id&&link.Endpoint==endpoint&&link.HandshakeMilliseconds>=0);}
+            directServer.Wait(3000);Yes(directError==null);
+        }
         using(var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0))
         {
             listener.Start();int port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;

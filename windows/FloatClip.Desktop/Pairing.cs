@@ -40,7 +40,7 @@ public sealed class PairingAuthorizationException: IOException
 /** User-scoped encrypted credentials. The injectable codec is used by portable persistence checks. */
 public sealed class PairStore
 {
-    public sealed record TrustedPeer(string Key,string? OutboundPin,Guid? DeviceId,string? Name,string? Platform,bool AcceptReady,ulong? BluetoothAddress);
+    public sealed record TrustedPeer(string Key,string? OutboundPin,Guid? DeviceId,string? Name,string? Platform,bool AcceptReady,ulong? BluetoothAddress,DirectEndpoint? DirectEndpoint,long? DirectHandshakeMs);
     sealed class Entry
     {
         public Entry(){}
@@ -51,12 +51,16 @@ public sealed class PairStore
         public string? Platform{get;set;}
         public bool AcceptReady{get;set;}
         public ulong? BluetoothAddress{get;set;}
-        public Entry Copy()=>new(){Token=Token,OutboundPin=OutboundPin,DeviceId=DeviceId,Name=Name,Platform=Platform,AcceptReady=AcceptReady,BluetoothAddress=BluetoothAddress};
+        public string? DirectAddress{get;set;}
+        public int? DirectPort{get;set;}
+        public string? DirectPath{get;set;}
+        public long? DirectHandshakeMs{get;set;}
+        public Entry Copy()=>new(){Token=Token,OutboundPin=OutboundPin,DeviceId=DeviceId,Name=Name,Platform=Platform,AcceptReady=AcceptReady,BluetoothAddress=BluetoothAddress,DirectAddress=DirectAddress,DirectPort=DirectPort,DirectPath=DirectPath,DirectHandshakeMs=DirectHandshakeMs};
     }
     sealed class PairFile
     {
         public PairFile(){}
-        public int Version{get;set;}=2;
+        public int Version{get;set;}=3;
         public List<Entry> Peers{get;set;}=new();
     }
 
@@ -82,7 +86,7 @@ public sealed class PairStore
             if(document.RootElement.TryGetProperty("Version",out _))
             {
                 var saved=JsonSerializer.Deserialize<PairFile>(plain)??throw new IOException("授权文件无效");
-                if(saved.Version!=2||saved.Peers.Count>8)throw new IOException("授权文件无效");
+                if(saved.Version is not(2 or 3)||saved.Peers.Count>8)throw new IOException("授权文件无效");
                 foreach(var entry in saved.Peers)AddValidated(entry);
             }
             else
@@ -109,6 +113,7 @@ public sealed class PairStore
         if(entry.OutboundPin!=null){entry.OutboundPin=entry.OutboundPin.ToLowerInvariant();if(!ValidHash(entry.OutboundPin))throw new IOException("授权文件无效");}
         if(entry.DeviceId==Guid.Empty||entry.Name!=null&&(entry.Name.Length is <1 or >80||entry.Name.Any(char.IsControl))||
            entry.Platform!=null&&!new[]{"android","windows","ipad","web","linux"}.Contains(entry.Platform))throw new IOException("授权文件无效");
+        _=DirectOf(entry);
         if(!peers.TryAdd(key,entry.Copy()))throw new IOException("授权文件含重复设备");
     }
     public int Count{get{lock(gate)return peers.Count;}}
@@ -118,12 +123,30 @@ public sealed class PairStore
     public string? KeyForPin(string pin){lock(gate){pin=pin.ToLowerInvariant();return peers.FirstOrDefault(p=>p.Value.OutboundPin==pin).Key;}}
     public byte[] Get(string pin){lock(gate){string? key=KeyForPin(pin);return key!=null&&peers.TryGetValue(key,out var entry)?Token(entry):Array.Empty<byte>();}}
     public byte[] GetByKey(string key){lock(gate)return peers.TryGetValue(key.ToLowerInvariant(),out var entry)?Token(entry):Array.Empty<byte>();}
+    static DirectEndpoint? DirectOf(Entry entry)
+    {
+        bool any=entry.DirectAddress!=null||entry.DirectPort!=null||entry.DirectPath!=null||entry.DirectHandshakeMs!=null;if(!any)return null;
+        if(entry.DirectAddress==null||entry.DirectPort==null||entry.DirectPath==null||!IPAddress.TryParse(entry.DirectAddress,out var ip)||!Enum.TryParse<DirectPath>(entry.DirectPath,true,out var path)||entry.DirectHandshakeMs is <0 or >30000)throw new IOException("直连地址记录无效");
+        try{return new DirectEndpoint(ip,entry.DirectPort.Value,path);}catch(ArgumentException e){throw new IOException("直连地址记录无效",e);}
+    }
+    public DirectEndpoint? GetDirectEndpoint(string key){lock(gate)return peers.TryGetValue(key.ToLowerInvariant(),out var entry)?DirectOf(entry):null;}
+    public void RememberDirectEndpoint(string key,DirectEndpoint endpoint,long? handshakeMilliseconds=null)
+    {
+        key=key.ToLowerInvariant();if(handshakeMilliseconds is <0 or >30000)throw new IOException("直连诊断无效");
+        lock(gate)
+        {
+            if(corrupt||!peers.ContainsKey(key))throw new IOException("设备授权不存在");
+            var current=peers[key];if(DirectOf(current)==endpoint&&current.DirectHandshakeMs==handshakeMilliseconds)return;
+            var next=peers.ToDictionary(p=>p.Key,p=>p.Value.Copy());var row=next[key];row.DirectAddress=endpoint.Address.ToString();row.DirectPort=endpoint.Port;row.DirectPath=endpoint.Path.ToString();row.DirectHandshakeMs=handshakeMilliseconds;Save(next);
+        }
+        Changed?.Invoke();
+    }
     public TrustedPeer? Describe(string key)
     {
         lock(gate)
         {
             key=key.ToLowerInvariant();if(!peers.TryGetValue(key,out var p))return null;
-            return new(key,p.OutboundPin,p.DeviceId,p.Name,p.Platform,p.AcceptReady,p.BluetoothAddress);
+            return new(key,p.OutboundPin,p.DeviceId,p.Name,p.Platform,p.AcceptReady,p.BluetoothAddress,DirectOf(p),p.DirectHandshakeMs);
         }
     }
     public void Put(string pin,byte[] token)

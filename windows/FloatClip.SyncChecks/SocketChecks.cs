@@ -10,8 +10,26 @@ using FloatClip.Share;
 
 static class SocketChecks
 {
+    static void DirectInterop()
+    {
+        byte[] token=Enumerable.Range(1,32).Select(i=>(byte)i).ToArray();string relation=Convert.ToHexString(TransportCrypto.Relation(token)).ToLowerInvariant();
+        var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+        var start=new ProcessStartInfo(".toolchains/jdk17/bin/java"){RedirectStandardOutput=true,RedirectStandardError=true};
+        foreach(string arg in new[]{"-cp","analysis/share-p1/core-checks/classes","com.floatclip.share.DirectInteropClient",((IPEndPoint)listener.LocalEndpoint).Port.ToString()})start.ArgumentList.Add(arg);
+        using var java=Process.Start(start)??throw new IOException("Cannot start Java direct peer");
+        try
+        {
+            using var accepted=listener.AcceptTcpClient();using var link=DirectTcpTransport.Accept(accepted,key=>key==relation?token:null,2500,DirectPath.P2P);
+            var frame=Wire.Read(link.Stream)??throw new IOException("Java direct peer sent no frame");if(frame.Type!=SyncProtocol.Ping)throw new IOException("Java direct peer sent unexpected frame");
+            Wire.Write(link.Stream,new(SyncProtocol.Pong,frame.Id,frame.Data));
+            if(!java.WaitForExit(5000))throw new IOException("Java direct peer did not exit");string output=java.StandardOutput.ReadToEnd(),error=java.StandardError.ReadToEnd();if(java.ExitCode!=0||!output.Contains("PASS"))throw new IOException(output+error);
+            Console.WriteLine(output.Trim());
+        }
+        finally{listener.Stop();if(!java.HasExited)java.Kill(true);}
+    }
     public static void Run()
     {
+        DirectInterop();
         const string key="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         string cache=Path.Combine(Path.GetTempPath(),"floatclip-socket-"+Guid.NewGuid());Directory.CreateDirectory(cache);
         var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();Session? active=null;byte[]? saved=null;

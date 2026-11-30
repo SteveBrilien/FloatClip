@@ -707,8 +707,10 @@ open class MainActivity : Activity() {
         val filterRow=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
         lateinit var sortButton:View
         sortButton=headerIcon(R.drawable.ic_sort,"剪贴板排序") { showClipboardSortMenu(sortButton) }
-        filterRow.addView(sortButton,LinearLayout.LayoutParams(dp(48),dp(48)))
+        // Keep the source tabs visually contiguous; sorting is a global action and
+        // therefore lives at the far right of the row rather than before “全部”.
         filterRow.addView(filterScroll,LinearLayout.LayoutParams(0,-2,1f))
+        filterRow.addView(sortButton,LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginStart=dp(4) })
         content.addView(filterRow)
         selectedSourceView?.let { selected -> filterScroll.post { revealSourceTab(filterScroll,selected) } }
         undoBar=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL; visibility=View.GONE }

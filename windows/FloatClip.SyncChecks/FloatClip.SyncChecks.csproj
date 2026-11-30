@@ -6,5 +6,6 @@
     <Compile Include="../FloatClip.Desktop/ClipboardSyncEngine.cs" Link="ClipboardSyncEngine.cs" />
     <Compile Include="../FloatClip.Desktop/TransportCrypto.cs" Link="TransportCrypto.cs" />
     <Compile Include="../FloatClip.Desktop/TransportPairing.cs" Link="TransportPairing.cs" />
+    <Compile Include="../FloatClip.Desktop/DirectReachable.cs" Link="DirectReachable.cs" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -220,6 +221,7 @@ static class Program
             Check(new PairStore(pairRoot,Protect,Unprotect).Get(pin).AsSpan().SequenceEqual(credential),"authorization survives restart");
             Check(new PairStore(pairRoot,Protect,Unprotect).Describe(relation)?.DeviceId==rememberedDevice.Id,"trusted relation metadata survives restart");
             pairs.RememberBluetooth(relation,0xAABBCCDDEEFF);Check(new PairStore(pairRoot,Protect,Unprotect).Describe(relation)?.BluetoothAddress==0xAABBCCDDEEFF,"trusted Bluetooth locator survives restart");
+            var directEndpoint=new DirectEndpoint(IPAddress.Parse("10.7.0.8"),24582,DirectPath.P2P);pairs.RememberDirectEndpoint(relation,directEndpoint,17);var directRemembered=new PairStore(pairRoot,Protect,Unprotect).Describe(relation);Check(directRemembered?.DirectEndpoint==directEndpoint&&directRemembered.DirectHandshakeMs==17,"trusted direct endpoint and handshake diagnostic survive restart");
             byte[] btOnly=RandomNumberGenerator.GetBytes(32);string btOnlyKey=pairs.PutBluetooth(btOnly,0x112233445566);Check(pairs.GetByKey(btOnlyKey).AsSpan().SequenceEqual(btOnly),"Bluetooth-first relation token saved");pairs.RemoveKey(btOnlyKey);
             Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(pairRoot,"paired-devices.dat"))).Contains(Convert.ToBase64String(credential)),"authorization persisted as plaintext");
             var failedPairStore=new PairStore(pairRoot,_=>throw new IOException("disk error"),Unprotect);Throws(()=>failedPairStore.Put(new string('b',64),RandomNumberGenerator.GetBytes(32)),"credential failure accepted");Check(new PairStore(pairRoot,Protect,Unprotect).Count==1,"credential failure lost existing grants");
@@ -230,6 +232,9 @@ static class Program
             },true,true);
             Check(grouped.Length==1&&grouped[0].Name=="我的手机"&&grouped[0].RelatedKeys!.Count==2,"one authenticated identity groups LAN and Bluetooth without losing its name");
             Check(grouped[0].Status=="局域网已连接","offline Bluetooth credential cannot hide a live LAN connection");
+            var p2pGrouped=FloatClip.Desktop.Services.DevicePeerGrouping.Group(new[]{new FloatClip.Desktop.Services.DeviceRelationState("p2p",groupedId,"我的手机",true,true,"DIRECT-P2P",false)},true,true);Check(p2pGrouped.Single().Status=="P2P 直连","direct P2P path is surfaced explicitly in device status");
+            var tailscaleGrouped=FloatClip.Desktop.Services.DevicePeerGrouping.Group(new[]{new FloatClip.Desktop.Services.DeviceRelationState("ts",groupedId,"我的手机",true,true,"DIRECT-TAILSCALE",false)},true,true);Check(tailscaleGrouped.Single().Status=="Tailscale 直连","Tailscale path is surfaced explicitly in device status");
+            var wifiDirectGrouped=FloatClip.Desktop.Services.DevicePeerGrouping.Group(new[]{new FloatClip.Desktop.Services.DeviceRelationState("wifi",groupedId,"我的手机",true,true,"wifi-direct",false)},true,true);Check(wifiDirectGrouped.Single().Status=="Wi-Fi 直连","Wi-Fi Direct path is surfaced explicitly in device status");
             var reversed=FloatClip.Desktop.Services.DevicePeerGrouping.Group(new[]{
                 new FloatClip.Desktop.Services.DeviceRelationState("bt-key",groupedId,"unknown",true,true,null,false),
                 new FloatClip.Desktop.Services.DeviceRelationState("lan-key",groupedId,"我的手机",true,true,"lan",false)
@@ -244,6 +249,7 @@ static class Program
             byte[] legacyToken=RandomNumberGenerator.GetBytes(32);string legacyPin=new string('c',64);File.WriteAllBytes(legacyPath,Protect(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new System.Collections.Generic.Dictionary<string,string>{{legacyPin,Convert.ToBase64String(legacyToken)}})));
             var migrated=new PairStore(legacyRoot,Protect,Unprotect);string legacyRelation=Convert.ToHexString(SHA256.HashData(legacyToken)).ToLowerInvariant();
             Check(migrated.KeyForPin(legacyPin)==legacyRelation&&migrated.GetByKey(legacyRelation).AsSpan().SequenceEqual(legacyToken),"v1 pin authorization did not migrate to stable relation");
+            string v2Root=Path.Combine(root,"V2Pairing");Directory.CreateDirectory(v2Root);byte[] v2Token=RandomNumberGenerator.GetBytes(32);string v2Pin=new string('d',64);var v2Json=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new{Version=2,Peers=new[]{new{Token=Convert.ToBase64String(v2Token),OutboundPin=v2Pin,DeviceId=(Guid?)null,Name=(string?)null,Platform=(string?)null,AcceptReady=false,BluetoothAddress=(ulong?)null}}});File.WriteAllBytes(Path.Combine(v2Root,"paired-devices.dat"),Protect(v2Json));var v2Pairs=new PairStore(v2Root,Protect,Unprotect);Check(v2Pairs.Count==1&&v2Pairs.GetDirectEndpoint(Convert.ToHexString(SHA256.HashData(v2Token)).ToLowerInvariant())==null,"v2 authorization file did not load cleanly without direct endpoint metadata");
             string pairPath=Path.Combine(pairRoot,"paired-devices.dat");File.WriteAllText(pairPath,"corrupt credentials");var damagedPairs=new PairStore(pairRoot,Protect,Unprotect);Check(damagedPairs.Corrupt,"damaged grants not detected");Throws(()=>damagedPairs.Put(pin,credential),"damaged grants silently replaced");Check(File.ReadAllText(pairPath)=="corrupt credentials","damaged credential evidence lost");damagedPairs.Clear();damagedPairs.Put(pin,credential);Check(damagedPairs.Count==1,"explicit reset did not restore pairing");
             var full=vault.Load();var all=full["entries"]!.AsArray();while(all.Count<500){var c=all[0]!.DeepClone();c["id"]=Guid.NewGuid().ToString();c["pinned"]=true;all.Add(c);}foreach(var c in all)c!["pinned"]=true;vault.Commit(full["revision"]!.GetValue<string>(),all);Throws(()=>vault.AddText("overflow"),"pinned data evicted");Check(vault.Load()["entries"]!.AsArray().Count==500,"capacity violated");
             string path=Path.Combine(root,"clipboard.v1.bin");File.WriteAllText(path,"damaged-original");Throws(()=>vault.Load(),"corrupted storage accepted");Throws(()=>vault.AddText("overwrite"),"corrupted storage overwritten");Check(File.ReadAllText(path)=="damaged-original","corrupted source was destroyed");

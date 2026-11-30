@@ -9,11 +9,12 @@ PartOf=graphical-session.target
 Type=simple
 Environment=FLOATCLIP_MODE=connect
 Environment=FLOATCLIP_NAME=OrangePi
+Environment=FLOATCLIP_PEER_RELATION=
 Environment=FLOATCLIP_ENDPOINT=127.0.0.1:24582
 # Optional BondProxy/E2E route feed; each reconnect reads it again.
 Environment=FLOATCLIP_ENDPOINT_FILE=
 EnvironmentFile=-%h/.config/floatclip/linux.env
-ExecStart=%h/.local/bin/floatclip-linux ${FLOATCLIP_MODE} %h/.local/share/floatclip ${FLOATCLIP_NAME} ${FLOATCLIP_ENDPOINT}
+ExecStart=%h/.local/bin/floatclip-linux-service
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=8

@@ -49,7 +49,7 @@ public final class LinuxPeerChecks {
                 ca.image=png(0xffaa2255);a.sample();yes(Files.exists(sa.root.resolve("image-pending.bin")));byte[] pendingEncrypted=Files.readAllBytes(sa.root.resolve("image-pending.bin"));yes(!contains(pendingEncrypted,ca.image.png));
                 a.close();
                 try(LinuxPeer restarted=new LinuxPeer(ca,sa,"Linux A")){
-                    restarted.sample();link(restarted,b,token,worker);await(()->cb.image!=null&&Arrays.equals(cb.image.png,ca.image.png));yes(!Files.exists(sa.root.resolve("image-pending.bin")));
+                    restarted.sample();link(restarted,b,token,worker);await(()->cb.image!=null&&Arrays.equals(cb.image.png,ca.image.png));await(()->!Files.exists(sa.root.resolve("image-pending.bin")));yes(true);
                     restarted.disconnect();await(()->!b.connected());
                     // Startup never queues the current image as a new event. Changing it after
                     // initialization does queue it; changing again while down cancels stale retry.

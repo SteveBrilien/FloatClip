@@ -16,7 +16,12 @@ if [[ -z ${XAUTHORITY:-} ]]; then
     if [[ -f $auth && -r $auth ]]; then export XAUTHORITY=$auth; break; fi
   done
 fi
-if [[ ${1:-} == listen || ${1:-} == connect ]]; then
+if [[ ${1:-} == listen || ${1:-} == connect || ${1:-} == hub ]]; then
   [[ -n ${DISPLAY:-} ]] || { echo 'FloatClip: no local X11 display found' >&2; exit 69; }
 fi
-exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -Djava.awt.headless=false -jar "$jar" "$@"
+if [[ -x $HOME/.local/lib/floatclip/runtime/bin/java ]]; then java_bin=$HOME/.local/lib/floatclip/runtime/bin/java
+elif [[ -n ${JAVA_HOME:-} && -x $JAVA_HOME/bin/java ]]; then java_bin=$JAVA_HOME/bin/java
+elif command -v java >/dev/null 2>&1; then java_bin=$(command -v java)
+else echo 'FloatClip: Java runtime not found; reinstall FloatClip Linux ARM64' >&2; exit 69
+fi
+exec "$java_bin" -Djava.awt.headless=false -jar "$jar" "$@"

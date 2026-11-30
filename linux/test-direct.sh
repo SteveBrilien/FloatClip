@@ -10,4 +10,6 @@ trap 'rm -rf "$work"' EXIT
 "$java" -cp "$work" com.floatclip.linux.DirectTcpChecks
 "$java" -cp "$work" com.floatclip.linux.EndpointProviderChecks
 "$java" -cp "$work" com.floatclip.linux.PeerRegistryChecks
+"$java" -cp "$work" com.floatclip.linux.LinuxHubChecks
 "$java" -cp "$work" com.floatclip.linux.LinuxPeerChecks
+"$java" -cp "$work" com.floatclip.linux.MultiPeerChecks

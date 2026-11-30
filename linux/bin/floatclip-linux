@@ -1,4 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 jar=${FLOATCLIP_LINUX_JAR:-$HOME/.local/lib/floatclip/floatclip-linux.jar}
-exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -jar "$jar" "$@"
+
+# A systemd --user service launched by LightDM may not inherit DISPLAY/XAUTHORITY.
+# Discover only the current user's local X11 session; never relax X server access.
+if [[ -z ${DISPLAY:-} ]]; then
+  for socket in /tmp/.X11-unix/X*; do
+    [[ -S $socket ]] || continue
+    export DISPLAY=":${socket##*X}"
+    break
+  done
+fi
+if [[ -z ${XAUTHORITY:-} ]]; then
+  for auth in "$HOME/.Xauthority" "${XDG_RUNTIME_DIR:-/run/user/$UID}/gdm/Xauthority"; do
+    if [[ -f $auth && -r $auth ]]; then export XAUTHORITY=$auth; break; fi
+  done
+fi
+if [[ ${1:-} == listen || ${1:-} == connect ]]; then
+  [[ -n ${DISPLAY:-} ]] || { echo 'FloatClip: no local X11 display found' >&2; exit 69; }
+fi
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -Djava.awt.headless=false -jar "$jar" "$@"

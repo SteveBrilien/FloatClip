@@ -163,3 +163,14 @@ Not yet claimed complete:
 - Android/Windows connection managers consuming persisted direct endpoints;
 - true network RTT measurement (current diagnostic reports authenticated-handshake duration only);
 - relay fallback integration and real BondProxy endpoint feed.
+
+### 2026-11-30 Linux clipboard milestone
+
+- Linux X11 backend now supports both UTF-8 text and PNG clipboard images.
+- Linux clipboard images reuse the existing authenticated `floatclip-clip-v1` transfer used by Android/Windows; PNG size, dimensions and SHA-256 are verified before applying.
+- Latest image copied while offline is retained in-process and sent after reconnect; remote image application is marked locally to prevent echo. Pre-existing text/images still do not leak at daemon startup.
+- Linux peer regression now has **29 checks** covering bidirectional text + PNG, offline latest image/text, no startup leak, no echo and encrypted durable text-sync state. Direct TCP checks remain **12/12**.
+- `probe DIR IP:PORT` measures both authenticated handshake duration and an encrypted protocol PING/PONG RTT, without UDP discovery.
+- The user service launcher now discovers the current user's local X11 display/Xauthority when LightDM did not import them; it never uses `xhost +`.
+
+Remaining high-priority work: multi-peer credential registry/pairing, persistent pending-image retry across daemon restart, Android/Windows UI for manually/BondProxy supplied endpoints, and a real host-X11 acceptance run outside Bubblewrap.

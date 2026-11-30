@@ -25,7 +25,16 @@ public final class Main {
         if(args.length==2&&args[0].equals("diagnostics")){
             PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint endpoint=state.endpoint();System.out.println("device_id="+state.identity());System.out.println(endpoint==null?"path=OFFLINE endpoint=unset":"path="+endpoint.label()+" endpoint="+endpoint.socket());return;
         }
-        if(args.length!=4||!(args[0].equals("listen")||args[0].equals("connect"))){System.err.println("Usage: init DIR | generate-peer-key DIR | set-endpoint DIR NAME IP:PORT LAN|P2P|TAILSCALE|MANUAL | diagnostics DIR | listen|connect DIR NAME IP:PORT");System.exit(2);}
+        if(args.length==3&&args[0].equals("probe")){
+            PrivateState state=new PrivateState(Path.of(args[1]));String[] hp=args[2].split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");
+            DirectEndpoint saved=state.endpoint(),endpoint=new DirectEndpoint(InetAddress.getByName(hp[0]),Integer.parseInt(hp[1]),saved!=null&&saved.address.getHostAddress().equals(hp[0])&&saved.port==Integer.parseInt(hp[1])?saved.path:DirectEndpoint.Path.MANUAL);
+            try(DirectTcp.Link link=DirectTcp.connect(endpoint.socket(),state.token(),HANDSHAKE_MS)){
+                java.util.UUID id=java.util.UUID.randomUUID();long start=System.nanoTime();ShareWire.write(link.streams.output,new ShareWire.Frame(ClipboardSync.PING,id,new byte[0]));ShareWire.Frame reply=ShareWire.read(link.streams.input);long rtt=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
+                if(reply==null||reply.type!=ClipboardSync.PONG||!reply.id.equals(id)||reply.data.length!=0)throw new java.io.IOException("Invalid direct probe reply");
+                System.out.println("path="+endpoint.label()+" endpoint="+endpoint.socket()+" authenticated_handshake_ms="+link.handshakeMillis+" rtt_ms="+rtt);
+            }return;
+        }
+        if(args.length!=4||!(args[0].equals("listen")||args[0].equals("connect"))){System.err.println("Usage: init DIR | generate-peer-key DIR | set-endpoint DIR NAME IP:PORT LAN|P2P|TAILSCALE|MANUAL | diagnostics DIR | probe DIR IP:PORT | listen|connect DIR NAME IP:PORT");System.exit(2);}
         PrivateState state=new PrivateState(Path.of(args[1]));String[] hp=args[3].split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");
         DirectEndpoint remembered=state.endpoint();DirectEndpoint endpoint;
         if(remembered!=null&&remembered.address.getHostAddress().equals(hp[0])&&remembered.port==Integer.parseInt(hp[1]))endpoint=remembered;

@@ -1,5 +1,6 @@
 [Unit]
 Description=FloatClip trusted direct clipboard peer
+Documentation=https://github.com/SteveBrilien/FloatClip
 After=graphical-session.target network-online.target
 Wants=network-online.target
 PartOf=graphical-session.target
@@ -13,11 +14,14 @@ EnvironmentFile=-%h/.config/floatclip/linux.env
 ExecStart=%h/.local/bin/floatclip-linux ${FLOATCLIP_MODE} %h/.local/share/floatclip ${FLOATCLIP_NAME} ${FLOATCLIP_ENDPOINT}
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=8
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%h/.local/share/floatclip
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=graphical-session.target

@@ -17,6 +17,9 @@ public final class Main {
         String[] hp=value.split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");
         return new DirectEndpoint(InetAddress.getByName(hp[0]),Integer.parseInt(hp[1]),path);
     }
+    private static InetSocketAddress listenAddress(String value)throws Exception {
+        String[] hp=value.split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");InetAddress address=InetAddress.getByName(hp[0]);int port=Integer.parseInt(hp[1]);if(address.isMulticastAddress()||port<1024||port>65535)throw new IllegalArgumentException("Invalid listen endpoint");return new InetSocketAddress(address,port);
+    }
     private interface EndpointSink { void remember(DirectEndpoint endpoint)throws Exception; }
     private static void runDaemon(PrivateState state,String name,byte[] token,boolean listen,DirectEndpoint fallback,EndpointProvider routes,EndpointSink sink)throws Exception {
         Path lockPath=state.root.resolve("daemon.lock");if(!Files.exists(lockPath,LinkOption.NOFOLLOW_LINKS))try{PrivateState.create(lockPath,new byte[0]);}catch(FileAlreadyExistsException ignored){}
@@ -64,6 +67,7 @@ public final class Main {
             PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);registry.migrateLegacyIfNeeded();PeerRegistry.Peer peer=registry.get(args[2]);if(peer==null||peer.endpoint==null)throw new java.io.IOException("Trusted peer endpoint missing");
             EndpointProvider routes=provider(state,peer.endpoint);DirectEndpoint candidate=routes.current();try(DirectTcp.Link link=DirectTcp.connect(candidate.socket(),peer.token,HANDSHAKE_MS)){java.util.UUID id=java.util.UUID.randomUUID();long start=System.nanoTime();ShareWire.write(link.streams.output,new ShareWire.Frame(ClipboardSync.PING,id,new byte[0]));ShareWire.Frame reply=ShareWire.read(link.streams.input);long rtt=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);if(reply==null||reply.type!=ClipboardSync.PONG||!reply.id.equals(id)||reply.data.length!=0)throw new java.io.IOException("Invalid probe reply");registry.endpoint(peer.relation,candidate);System.out.println("peer="+peer.name+" path="+candidate.label()+" endpoint="+candidate.socket()+" source="+routes.source()+" authenticated_handshake_ms="+link.handshakeMillis+" rtt_ms="+rtt);}return;
         }
+        if(args.length==3&&args[0].equals("hub")){PrivateState state=new PrivateState(Path.of(args[1]));String bind=System.getenv().getOrDefault("FLOATCLIP_LISTEN_ENDPOINT","0.0.0.0:24582");try(LinuxHub hub=new LinuxHub(new X11ClipboardBackend(),state,args[2],listenAddress(bind))){hub.start();System.out.println("hub peers="+hub.peerCount()+" listen="+bind);while(!Thread.currentThread().isInterrupted())Thread.sleep(1000);}return;}
         if(args.length==4&&args[0].equals("connect-peer")){
             PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);registry.migrateLegacyIfNeeded();PeerRegistry.Peer peer=registry.get(args[3]);if(peer==null||peer.endpoint==null)throw new java.io.IOException("Trusted peer endpoint missing");runDaemon(state,args[2],peer.token,false,peer.endpoint,provider(state,peer.endpoint),candidate->registry.endpoint(peer.relation,candidate));return;
         }
@@ -90,6 +94,6 @@ public final class Main {
         if(args.length==4&&(args[0].equals("listen")||args[0].equals("connect"))){
             PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint value=endpoint(args[3],DirectEndpoint.Path.MANUAL),saved=state.endpoint();if(saved!=null&&saved.address.equals(value.address)&&saved.port==value.port)value=new DirectEndpoint(value.address,value.port,saved.path);runDaemon(state,args[2],state.token(),args[0].equals("listen"),value,provider(state,value),state::endpoint);return;
         }
-        System.err.println("Usage: init DIR | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
+        System.err.println("Usage: init DIR | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
     }
 }

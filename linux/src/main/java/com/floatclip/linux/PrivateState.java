@@ -56,22 +56,26 @@ final class PrivateState implements ClipboardSync.Storage {
     synchronized DirectEndpoint endpoint()throws Exception {Path f=root.resolve("endpoint.txt");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?DirectEndpoint.parse(new String(read(f,160),StandardCharsets.US_ASCII).trim()):null;}
     synchronized void endpoint(DirectEndpoint value)throws IOException {atomic(root.resolve("endpoint.txt"),(value.encode()+"\n").getBytes(StandardCharsets.US_ASCII));}
     static final class PendingImage {
-        final UUID id;final long createdAt;final int width,height;final byte[] png;
-        PendingImage(UUID id,long createdAt,int width,int height,byte[] png){this.id=id;this.createdAt=createdAt;this.width=width;this.height=height;this.png=png.clone();}
+        final UUID id;final long createdAt;final int width,height;final byte[] png;final Set<String> peers;
+        PendingImage(UUID id,long createdAt,int width,int height,byte[] png){this(id,createdAt,width,height,png,Set.of());}
+        PendingImage(UUID id,long createdAt,int width,int height,byte[] png,Collection<String> peers){this.id=id;this.createdAt=createdAt;this.width=width;this.height=height;this.png=png.clone();this.peers=Collections.unmodifiableSet(new LinkedHashSet<>(peers));}
     }
+    private static String relation(String value)throws IOException {String v=value==null?"":value.toLowerCase(Locale.ROOT);if(!v.matches("[a-f0-9]{64}"))throw new IOException("Invalid pending image peer");return v;}
     synchronized PendingImage pendingImage()throws Exception {
         Path f=root.resolve("image-pending.bin");if(!Files.exists(f,LinkOption.NOFOLLOW_LINKS))return null;
-        byte[] plain=open(read(f,(int)ClipboardImageTransfer.MAX_BYTES+256),"image-pending-v1");
+        byte[] plain=open(read(f,(int)ClipboardImageTransfer.MAX_BYTES+2048),"image-pending-v1");
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(plain))){
-            if(in.readInt()!=0x46434931)throw new IOException("Pending image version");UUID id=new UUID(in.readLong(),in.readLong());long created=in.readLong();int width=in.readInt(),height=in.readInt(),n=in.readInt();
-            if(n<33||n>ClipboardImageTransfer.MAX_BYTES||in.available()!=n)throw new IOException("Pending image size");byte[] png=in.readNBytes(n);if(in.available()!=0)throw new IOException("Pending image trailing bytes");
-            ClipboardImageTransfer.Meta meta=new ClipboardImageTransfer.Meta(id,created,width,height);ClipboardImageTransfer.validatePng(png,meta);return new PendingImage(id,created,width,height,png);
+            int magic=in.readInt();if(magic!=0x46434931&&magic!=0x46434932)throw new IOException("Pending image version");UUID id=new UUID(in.readLong(),in.readLong());long created=in.readLong();int width=in.readInt(),height=in.readInt();
+            Set<String> peers=new LinkedHashSet<>();if(magic==0x46434932){int count=in.readUnsignedByte();if(count>8)throw new IOException("Too many pending image peers");for(int i=0;i<count;i++)if(!peers.add(relation(in.readUTF())))throw new IOException("Duplicate pending image peer");}
+            int n=in.readInt();if(n<33||n>ClipboardImageTransfer.MAX_BYTES||in.available()!=n)throw new IOException("Pending image size");byte[] png=in.readNBytes(n);if(in.available()!=0)throw new IOException("Pending image trailing bytes");
+            ClipboardImageTransfer.Meta meta=new ClipboardImageTransfer.Meta(id,created,width,height);ClipboardImageTransfer.validatePng(png,meta);return new PendingImage(id,created,width,height,png,peers);
         }
     }
     synchronized void pendingImage(PendingImage pending)throws Exception {
         if(pending==null){Files.deleteIfExists(root.resolve("image-pending.bin"));return;}
+        if(pending.peers.size()>8)throw new IOException("Too many pending image peers");
         ClipboardImageTransfer.validatePng(pending.png,new ClipboardImageTransfer.Meta(pending.id,pending.createdAt,pending.width,pending.height));
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream(pending.png.length+64);try(DataOutputStream out=new DataOutputStream(bytes)){out.writeInt(0x46434931);out.writeLong(pending.id.getMostSignificantBits());out.writeLong(pending.id.getLeastSignificantBits());out.writeLong(pending.createdAt);out.writeInt(pending.width);out.writeInt(pending.height);out.writeInt(pending.png.length);out.write(pending.png);}
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream(pending.png.length+512);try(DataOutputStream out=new DataOutputStream(bytes)){out.writeInt(0x46434932);out.writeLong(pending.id.getMostSignificantBits());out.writeLong(pending.id.getLeastSignificantBits());out.writeLong(pending.createdAt);out.writeInt(pending.width);out.writeInt(pending.height);out.writeByte(pending.peers.size());for(String peer:pending.peers)out.writeUTF(relation(peer));out.writeInt(pending.png.length);out.write(pending.png);}
         atomic(root.resolve("image-pending.bin"),seal(bytes.toByteArray(),"image-pending-v1"));
     }
     public synchronized byte[] load()throws Exception {Path f=root.resolve("sync.bin");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?open(read(f,1024*1024),"sync-v1"):null;}

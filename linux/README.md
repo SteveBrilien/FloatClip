@@ -50,41 +50,45 @@ endpoint=10.7.0.8:24582 path=p2p state=reachable
 The feed supplies routing only. Authentication still requires the already-trusted FloatClip relation token, so a compromised endpoint provider cannot authorize a new peer. Last known valid routing remains usable if the provider file temporarily disappears; malformed or `state=offline` updates are rejected rather than silently trusted.
 
 
-## Multi-peer registry
 
-Trusted relations can now be stored in one encrypted registry instead of a single `peer.key`:
+## Multi-peer registry and hub mode
 
-```sh
-floatclip-linux-cli peer-add ~/.local/share/floatclip "My Windows" /path/to/private-32-byte-token
-floatclip-linux-cli peer-list ~/.local/share/floatclip
-floatclip-linux-cli peer-set-endpoint ~/.local/share/floatclip RELATION 10.7.0.8:24582 P2P
-floatclip-linux-cli probe-peer ~/.local/share/floatclip RELATION
-```
-
-`peer-add` reads the credential from a private file rather than a command-line secret. The registry is AES-GCM encrypted with the Linux state key. Existing `peer.key` installs migrate lazily. Set `FLOATCLIP_PEER_RELATION=RELATION` in `~/.config/floatclip/linux.env` and the user service will connect that registered peer. The current daemon still keeps one active trusted relation per process; the next Hub step will fan one clipboard event to multiple registered peers concurrently.
-
-## Trusted peer registry (preferred)
-
-The legacy single `peer.key` remains supported, but new installations should use the encrypted registry (maximum 8 peers). Tokens are never printed by the CLI. Provision them through a private file with mode `0600`:
+New installations should use the AES-GCM encrypted trusted-peer registry (maximum 8 peers). The legacy single `peer.key` remains supported and migrates lazily. Tokens are never printed by the CLI.
 
 ```sh
-# Create a new relationship and a 0600 token file for private transfer to the other device.
+# Create a relation and a 0600 token file for private transfer to the other device.
 floatclip-linux-cli peer-generate ~/.local/share/floatclip Windows ~/floatclip-windows.token
 
-# Or import an existing 32-byte token file received through a trusted private channel.
+# Or import a 32-byte token received through an authenticated private channel.
 floatclip-linux-cli peer-add ~/.local/share/floatclip Android ~/floatclip-android.token
 floatclip-linux-cli peer-list ~/.local/share/floatclip
 floatclip-linux-cli peer-set-endpoint ~/.local/share/floatclip <relation> 10.7.0.8:24582 P2P
 floatclip-linux-cli probe-peer ~/.local/share/floatclip <relation>
 ```
 
-For the user service, put the selected relation in `~/.config/floatclip/linux.env`:
+`FLOATCLIP_MODE=hub` is the installer default. One Linux `ClipboardSync` core keeps a stable device identity and stable event ID/clock across all recipients while maintaining concurrent authenticated sessions. A local text or PNG copy fans out to the intended peers; a pending image is removed only after each intended relation ACKs it. If one peer is offline, other peers receive immediately and the offline peer is retried later.
+
+Hub mode also listens for already-trusted inbound sessions on `FLOATCLIP_LISTEN_ENDPOINT` (default `0.0.0.0:24582`). Knowing the address is never enough to connect: the existing 32-byte relation token is still required by `TransportCrypto` before a session is attached.
+
+For dynamic NAT traversal with multiple peers, set:
 
 ```text
-FLOATCLIP_MODE=connect
-FLOATCLIP_NAME=OrangePi
-FLOATCLIP_PEER_RELATION=<64-hex-relation>
-FLOATCLIP_ENDPOINT_FILE=/run/user/1000/floatclip/bondproxy.endpoint
+FLOATCLIP_ENDPOINT_DIR=/run/user/1000/floatclip/endpoints
 ```
 
-The registry can remember multiple trusted devices, while the current daemon process actively selects one relation at a time. The sync core still retains per-peer text cursors, so switching the selected relation does not collapse device identity. Concurrent multi-peer sessions are the next milestone.
+The hub reads `<relation>.endpoint` independently for each peer using either `p2p|10.7.0.8|24582` or `endpoint=10.7.0.8:24582 path=p2p state=reachable`. A successfully used address is written back as that peer's last-known endpoint, so a temporary provider outage after restart does not erase the last working path.
+
+A typical `~/.config/floatclip/linux.env` is:
+
+```text
+FLOATCLIP_MODE=hub
+FLOATCLIP_NAME=OrangePi
+FLOATCLIP_LISTEN_ENDPOINT=0.0.0.0:24582
+FLOATCLIP_ENDPOINT_DIR=/run/user/1000/floatclip/endpoints
+```
+
+## Runtime packaging and desktop session
+
+`linux/build.sh` creates both the small application JAR and a trimmed Java 17 `jlink` runtime (`java.base` + `java.desktop`). `install-user.sh` installs that runtime under `~/.local/lib/floatclip/runtime`, and the launcher prefers it, so the daemon does not depend on a system JDK/JRE or on the development checkout.
+
+The launcher discovers the current user's X11 socket and readable Xauthority when LightDM/systemd did not import `DISPLAY`/`XAUTHORITY`. It never runs `xhost +`. The systemd unit intentionally leaves `PrivateTmp` disabled because the real X11 socket lives at `/tmp/.X11-unix`; the other sandboxing controls (`NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `RestrictSUIDSGID`, `LockPersonality`) remain enabled.

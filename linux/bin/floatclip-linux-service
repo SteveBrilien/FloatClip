@@ -7,6 +7,7 @@ mode=${FLOATCLIP_MODE:-connect}
 endpoint=${FLOATCLIP_ENDPOINT:-127.0.0.1:24582}
 cli=${FLOATCLIP_BIN:-$HOME/.local/bin/floatclip-linux}
 
+if [[ $mode == hub ]]; then exec "$cli" hub "$state" "$name"; fi
 if [[ -n $relation ]]; then
   case "$mode" in
     connect) exec "$cli" connect-peer "$state" "$name" "$relation" ;;

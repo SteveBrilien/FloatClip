@@ -7,19 +7,23 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-Environment=FLOATCLIP_MODE=connect
+Environment=FLOATCLIP_MODE=hub
 Environment=FLOATCLIP_NAME=OrangePi
 Environment=FLOATCLIP_PEER_RELATION=
 Environment=FLOATCLIP_ENDPOINT=127.0.0.1:24582
+Environment=FLOATCLIP_LISTEN_ENDPOINT=0.0.0.0:24582
 # Optional BondProxy/E2E route feed; each reconnect reads it again.
 Environment=FLOATCLIP_ENDPOINT_FILE=
+# Optional per-peer BondProxy feeds: <relation>.endpoint
+Environment=FLOATCLIP_ENDPOINT_DIR=
 EnvironmentFile=-%h/.config/floatclip/linux.env
 ExecStart=%h/.local/bin/floatclip-linux-service
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=8
 NoNewPrivileges=yes
-PrivateTmp=yes
+# X11 socket is /tmp/.X11-unix; a private /tmp would hide the real desktop.
+PrivateTmp=no
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%h/.local/share/floatclip

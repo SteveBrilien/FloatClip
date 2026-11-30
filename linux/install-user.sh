@@ -22,6 +22,10 @@ FLOATCLIP_ENDPOINT=127.0.0.1:24582
 CFG
   chmod 600 "$HOME/.config/floatclip/linux.env"
 fi
-systemctl --user daemon-reload
-systemctl --user enable floatclip-linux.service
-printf '%s\n' 'Installed and enabled. Add at least one trusted peer (peer-generate/peer-add) or keep a legacy peer.key before starting the service.'
+if [[ ${FLOATCLIP_SKIP_SYSTEMD:-0} != 1 ]]; then
+  systemctl --user daemon-reload
+  systemctl --user enable floatclip-linux.service
+  printf '%s\n' 'Installed and enabled. Add at least one trusted peer (peer-generate/peer-add) or keep a legacy peer.key before starting the service.'
+else
+  printf '%s\n' 'Installed files only (systemd step skipped).'
+fi

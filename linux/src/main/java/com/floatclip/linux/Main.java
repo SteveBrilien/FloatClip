@@ -10,6 +10,10 @@ import java.security.SecureRandom;
 
 public final class Main {
     private static final int HANDSHAKE_MS=2500;
+    private static EndpointProvider provider(PrivateState state,DirectEndpoint fallback){
+        String file=System.getenv("FLOATCLIP_ENDPOINT_FILE");
+        return file==null||file.isBlank()?EndpointProvider.staticEndpoint(fallback):EndpointProvider.file(Path.of(file),fallback);
+    }
     public static void main(String[] args)throws Exception {
         if(args.length==2&&args[0].equals("init")){
             PrivateState state=new PrivateState(Path.of(args[1]));System.out.println("Initialized private state; device ID: "+state.identity());return;
@@ -23,7 +27,10 @@ public final class Main {
             DirectEndpoint endpoint=new DirectEndpoint(InetAddress.getByName(hp[0]),Integer.parseInt(hp[1]),path);state.endpoint(endpoint);System.out.println(endpoint.label()+" "+endpoint.socket());return;
         }
         if(args.length==2&&args[0].equals("diagnostics")){
-            PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint endpoint=state.endpoint();System.out.println("device_id="+state.identity());System.out.println(endpoint==null?"path=OFFLINE endpoint=unset":"path="+endpoint.label()+" endpoint="+endpoint.socket());return;
+            PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint endpoint=state.endpoint();System.out.println("device_id="+state.identity());
+            if(endpoint==null){System.out.println("path=OFFLINE endpoint=unset");return;}
+            EndpointProvider routes=provider(state,endpoint);DirectEndpoint live;try{live=routes.current();}catch(Exception e){live=endpoint;System.out.println("route_provider_error="+e.getMessage());}
+            System.out.println("path="+live.label()+" endpoint="+live.socket()+" source="+routes.source());return;
         }
         if(args.length==3&&args[0].equals("probe")){
             PrivateState state=new PrivateState(Path.of(args[1]));String[] hp=args[2].split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");
@@ -39,6 +46,7 @@ public final class Main {
         DirectEndpoint remembered=state.endpoint();DirectEndpoint endpoint;
         if(remembered!=null&&remembered.address.getHostAddress().equals(hp[0])&&remembered.port==Integer.parseInt(hp[1]))endpoint=remembered;
         else endpoint=new DirectEndpoint(InetAddress.getByName(hp[0]),Integer.parseInt(hp[1]),DirectEndpoint.Path.MANUAL);
+        EndpointProvider routes=provider(state,endpoint);
         Path lockPath=state.root.resolve("daemon.lock");if(!Files.exists(lockPath,LinkOption.NOFOLLOW_LINKS))try{PrivateState.create(lockPath,new byte[0]);}catch(FileAlreadyExistsException ignored){}
         PrivateState.read(lockPath,0);
         try(FileChannel lockFile=FileChannel.open(lockPath,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);var lock=lockFile.tryLock()){
@@ -52,8 +60,8 @@ public final class Main {
                     timers.scheduleWithFixedDelay(()->{try{peer.retry();}catch(Exception ignored){}},5,5,TimeUnit.SECONDS);
                     while(!Thread.currentThread().isInterrupted()){
                         if(peer.connected()){Thread.sleep(250);continue;}
-                        try{DirectTcp.Link link=listen?DirectTcp.accept(server.accept(),k->k.equals(peer.relation())?token:null,HANDSHAKE_MS):DirectTcp.connect(endpoint.socket(),token,HANDSHAKE_MS);
-                            try{peer.attach(link);}catch(Exception e){link.close();throw e;}state.endpoint(endpoint);System.out.println(endpoint.label()+" authenticated_handshake_ms="+link.handshakeMillis+" peer="+link.endpoint);
+                        try{DirectEndpoint candidate=listen?endpoint:routes.current();DirectTcp.Link link=listen?DirectTcp.accept(server.accept(),k->k.equals(peer.relation())?token:null,HANDSHAKE_MS):DirectTcp.connect(candidate.socket(),token,HANDSHAKE_MS);
+                            try{peer.attach(link);}catch(Exception e){link.close();throw e;}state.endpoint(candidate);System.out.println(candidate.label()+" authenticated_handshake_ms="+link.handshakeMillis+" peer="+link.endpoint+" source="+routes.source());
                         }catch(SocketTimeoutException e){/* idle listener */}catch(Exception e){System.err.println("OFFLINE: trusted direct connection unavailable");Thread.sleep(1000);}
                     }
                 }finally{timers.shutdownNow();}

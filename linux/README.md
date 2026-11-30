@@ -31,3 +31,20 @@ X11 clipboard access is abstracted behind `ClipboardBackend`. The current backen
 Use `floatclip-linux-cli probe STATE_DIR IP:PORT` to measure an authenticated handshake plus encrypted-protocol RTT without relying on broadcast discovery. This is intended for LAN, Tailscale, and future BondProxy/E2E punched endpoints.
 
 `DIRECT-P2P` is reserved for a reachable endpoint supplied by the E2E NAT-traversal layer. FloatClip does not need broadcast/mDNS to use that path.
+
+
+## BondProxy / E2E endpoint feed
+
+Set `FLOATCLIP_ENDPOINT_FILE=/run/user/$UID/floatclip/bondproxy.endpoint` in `~/.config/floatclip/linux.env`. The daemon re-reads the file before every reconnect, so NAT traversal can replace the reachable address without restarting FloatClip. Accepted examples:
+
+```text
+p2p|10.7.0.8|24582
+```
+
+or:
+
+```text
+endpoint=10.7.0.8:24582 path=p2p state=reachable
+```
+
+The feed supplies routing only. Authentication still requires the already-trusted FloatClip relation token, so a compromised endpoint provider cannot authorize a new peer. Last known valid routing remains usable if the provider file temporarily disappears; malformed or `state=offline` updates are rejected rather than silently trusted.

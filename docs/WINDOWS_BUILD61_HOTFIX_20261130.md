@@ -2,7 +2,11 @@
 
 ## Incident
 
-The user's Windows 11 installation (FloatClip 0.7.9 build56, installed executable dated 2026-11-15) started but history/category UI repeatedly failed with IOException: 剪贴板记录格式无效 from ClipboardVault.ValidateEntries -> DecodeIndex. The encrypted DPAPI library must be preserved; do not delete, reset, or recreate it.
+The user's Windows 11 installation (FloatClip 0.7.9 build56, installed executable dated 2026-11-15, commit 60b1d655) failed when opening the clipboard settings/category page. The exception was IOException: 剪贴板记录格式无效 from ClipboardVault.ValidateEntries -> DecodeIndex.
+
+The exact root cause was confirmed by decrypting the DPAPI-protected vault under the user's Windows account: it contains 81 entries and record 81 is a valid text record with source.platform = linux. Build56 commit cb58690c hard-coded the allowed platform set to android, windows, ipad, and web, so one Linux-origin record from the Orange Pi caused the whole history index to be rejected. This is not vault corruption, a DPAPI failure, or damaged image data.
+
+A byte-for-byte encrypted backup was created before diagnostics at %LOCALAPPDATA%\FloatClip\Library\clipboard.v1.bin.pre-diagnostic-20261130-205903.bak. Clipboard text was not read or logged. No user data or authorizations were modified.
 
 ## Changes in candidate
 
@@ -14,19 +18,18 @@ The user's Windows 11 installation (FloatClip 0.7.9 build56, installed executabl
 ## Verification
 
 - Clipboard LibraryChecks: 119 passed, including linux-arm64 forward-platform persistence.
-- Cross-platform SyncChecks: 69 passed.
+- Cross-platform SyncChecks: 69 passed, including Linux ARM64 device platform validation.
 - FloatClip.Desktop build: 0 warnings, 0 errors.
 - FloatClip.DesktopChecks: compiled successfully, 0 warnings, 0 errors. Not executed on Linux; requires a Windows UI session.
 - Candidate package: analysis/deliveries/FloatClip-Windows-0.7.9-build61-hotfix.zip
-- SHA-256: 9e93645d29e357326c98bb46fb88394c939d2b98c4d5102d231fc2524e0b75d8
+- SHA-256: 15a3eb1733f527423e61543ab56910ff37b0fd0a32177a08e207375d1b41950e
 
 ## Not yet verified
 
-- Opening the user's actual DPAPI-protected clipboard library with build61 on Windows.
-- Confirming the exact offending record in that library. The build56 error is generic; build61 will report a record index and field if it still rejects the file.
+- Opening the user's actual DPAPI-protected clipboard library with build61 on Windows; the exact incompatible record has already been identified as record 81 (platform=linux).
+- Verifying category/settings navigation on the user's Windows desktop after staging build61.
 - Live Windows/Android Direct sync after the backoff change.
-- The Windows remote shell stopped responding during follow-up diagnostics, so no automatic install or restart was attempted.
 
 ## Safety
 
-Install to a new folder and keep %LOCALAPPDATA%\\FloatClip untouched. Never remove the Library directory as a workaround.
+Install side-by-side to D:\\FloatClip-build61 first, then switch the Start Menu shortcut only after the real user's vault opens successfully. Keep %LOCALAPPDATA%\\FloatClip untouched. Never remove the Library directory as a workaround.

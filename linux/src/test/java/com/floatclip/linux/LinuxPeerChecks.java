@@ -31,6 +31,7 @@ public final class LinuxPeerChecks {
         }
     }
     static long history(Path p)throws Exception{try(var files=Files.list(p)){return files.filter(f->f.getFileName().toString().startsWith("history-")).count();}}
+    static boolean contains(byte[] haystack,byte[] needle){outer:for(int i=0;i+needle.length<=haystack.length;i++){for(int j=0;j<needle.length;j++)if(haystack[i+j]!=needle[j])continue outer;return true;}return false;}
     public static void main(String[] args)throws Exception {
         Path root=Files.createTempDirectory("floatclip-linux-peer-");ExecutorService worker=Executors.newSingleThreadExecutor();
         try{
@@ -45,7 +46,7 @@ public final class LinuxPeerChecks {
                 ClipboardBackend.ImageData reply=png(0xff884422);cb.image=reply;cb.value=null;b.sample();await(()->ca.image!=null&&Arrays.equals(ca.image.png,reply.png));yes(ca.imageWrites==1);a.sample();
                 a.disconnect();await(()->!b.connected());ca.value=null;ca.image=png(0xff118855);a.sample();link(a,b,token,worker);await(()->cb.image!=null&&Arrays.equals(cb.image.png,ca.image.png));yes(cb.imageWrites==2); // latest offline image retries
                 a.disconnect();await(()->!b.connected());
-                ca.image=png(0xffaa2255);a.sample();yes(Files.exists(sa.root.resolve("image-pending.bin")));
+                ca.image=png(0xffaa2255);a.sample();yes(Files.exists(sa.root.resolve("image-pending.bin")));byte[] pendingEncrypted=Files.readAllBytes(sa.root.resolve("image-pending.bin"));yes(!contains(pendingEncrypted,ca.image.png));
                 a.close();
                 try(LinuxPeer restarted=new LinuxPeer(ca,sa,"Linux A")){
                     restarted.sample();link(restarted,b,token,worker);await(()->cb.image!=null&&Arrays.equals(cb.image.png,ca.image.png));yes(!Files.exists(sa.root.resolve("image-pending.bin")));

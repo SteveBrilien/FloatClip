@@ -10,6 +10,24 @@ using FloatClip.Share;
 
 static class SocketChecks
 {
+    static void DirectPairInterop()
+    {
+        var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();string? serverCode=null;byte[]? serverToken=null;
+        var start=new ProcessStartInfo(".toolchains/jdk17/bin/java"){RedirectStandardOutput=true,RedirectStandardError=true};
+        foreach(string arg in new[]{"-cp","analysis/share-p1/core-checks/classes","com.floatclip.share.DirectPairInteropClient",((IPEndPoint)listener.LocalEndpoint).Port.ToString()})start.ArgumentList.Add(arg);
+        using var java=Process.Start(start)??throw new IOException("Cannot start Java direct pairing peer");
+        try
+        {
+            using var accepted=listener.AcceptTcpClient();accepted.ReceiveTimeout=5000;accepted.SendTimeout=5000;
+            DirectPairing.Accept(accepted.GetStream(),code=>{serverCode=code;return true;},token=>serverToken=token.ToArray());
+            if(!java.WaitForExit(5000))throw new IOException("Java direct pairing peer did not exit");string output=java.StandardOutput.ReadToEnd(),error=java.StandardError.ReadToEnd();
+            string? clientCode=output.Split('\n').FirstOrDefault(x=>x.StartsWith("CODE="))?[5..].Trim();string? tokenHex=output.Split('\n').FirstOrDefault(x=>x.StartsWith("TOKEN="))?[6..].Trim();
+            if(java.ExitCode!=0||serverToken==null||serverCode==null||clientCode!=serverCode||tokenHex==null||!serverToken.AsSpan().SequenceEqual(Convert.FromHexString(tokenHex))||!output.Contains("PASS"))throw new IOException(output+error);
+            Console.WriteLine("PASS Java DirectPairing -> C# DirectPairing: SAS and 32-byte relation token match");
+        }
+        finally{listener.Stop();if(!java.HasExited)java.Kill(true);}
+    }
+
     static void DirectInterop()
     {
         byte[] token=Enumerable.Range(1,32).Select(i=>(byte)i).ToArray();string relation=Convert.ToHexString(TransportCrypto.Relation(token)).ToLowerInvariant();
@@ -29,6 +47,7 @@ static class SocketChecks
     }
     public static void Run()
     {
+        DirectPairInterop();
         DirectInterop();
         const string key="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         string cache=Path.Combine(Path.GetTempPath(),"floatclip-socket-"+Guid.NewGuid());Directory.CreateDirectory(cache);

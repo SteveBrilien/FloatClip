@@ -1,13 +1,14 @@
 package com.floatclip.linux;
 
 import com.floatclip.share.ClipboardSync;
+import com.floatclip.share.ClipboardImageTransfer;
 import com.floatclip.share.DirectEndpoint;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.channels.FileChannel;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.io.IOException;
+import java.io.*;
 import java.util.*;
 import java.security.SecureRandom;
 import javax.crypto.Cipher;
@@ -53,6 +54,25 @@ final class PrivateState implements ClipboardSync.Storage {
     synchronized byte[] token()throws IOException {byte[] token=read(root.resolve("peer.key"),32);if(token.length!=32)throw new IOException("Expected explicit 32-byte peer credential");return token;}
     synchronized DirectEndpoint endpoint()throws Exception {Path f=root.resolve("endpoint.txt");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?DirectEndpoint.parse(new String(read(f,160),StandardCharsets.US_ASCII).trim()):null;}
     synchronized void endpoint(DirectEndpoint value)throws IOException {atomic(root.resolve("endpoint.txt"),(value.encode()+"\n").getBytes(StandardCharsets.US_ASCII));}
+    static final class PendingImage {
+        final UUID id;final long createdAt;final int width,height;final byte[] png;
+        PendingImage(UUID id,long createdAt,int width,int height,byte[] png){this.id=id;this.createdAt=createdAt;this.width=width;this.height=height;this.png=png.clone();}
+    }
+    synchronized PendingImage pendingImage()throws Exception {
+        Path f=root.resolve("image-pending.bin");if(!Files.exists(f,LinkOption.NOFOLLOW_LINKS))return null;
+        byte[] plain=decrypt(read(f,(int)ClipboardImageTransfer.MAX_BYTES+256),"image-pending-v1");
+        try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(plain))){
+            if(in.readInt()!=0x46434931)throw new IOException("Pending image version");UUID id=new UUID(in.readLong(),in.readLong());long created=in.readLong();int width=in.readInt(),height=in.readInt(),n=in.readInt();
+            if(n<33||n>ClipboardImageTransfer.MAX_BYTES||in.available()!=n)throw new IOException("Pending image size");byte[] png=in.readNBytes(n);if(in.available()!=0)throw new IOException("Pending image trailing bytes");
+            ClipboardImageTransfer.Meta meta=new ClipboardImageTransfer.Meta(id,created,width,height);ClipboardImageTransfer.validatePng(png,meta);return new PendingImage(id,created,width,height,png);
+        }
+    }
+    synchronized void pendingImage(PendingImage pending)throws Exception {
+        if(pending==null){Files.deleteIfExists(root.resolve("image-pending.bin"));return;}
+        ClipboardImageTransfer.validatePng(pending.png,new ClipboardImageTransfer.Meta(pending.id,pending.createdAt,pending.width,pending.height));
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream(pending.png.length+64);try(DataOutputStream out=new DataOutputStream(bytes)){out.writeInt(0x46434931);out.writeLong(pending.id.getMostSignificantBits());out.writeLong(pending.id.getLeastSignificantBits());out.writeLong(pending.createdAt);out.writeInt(pending.width);out.writeInt(pending.height);out.writeInt(pending.png.length);out.write(pending.png);}
+        atomic(root.resolve("image-pending.bin"),encrypt(bytes.toByteArray(),"image-pending-v1"));
+    }
     public synchronized byte[] load()throws Exception {Path f=root.resolve("sync.bin");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?decrypt(read(f,1024*1024),"sync-v1"):null;}
     public synchronized void save(byte[] data)throws Exception {if(data.length>1024*1024-28)throw new IOException("Sync state too large");atomic(root.resolve("sync.bin"),encrypt(data,"sync-v1"));}
     synchronized void history(ClipboardSync.Entry entry)throws Exception {

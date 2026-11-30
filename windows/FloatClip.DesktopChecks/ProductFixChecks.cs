@@ -30,8 +30,11 @@ static class ProductFixChecks
         public void Forget(string key){}
         public void ResetPairing(){}
         public void Reconnect(){}
+        public string? DirectEndpoint(IReadOnlyList<string> keys)=>null;
+        public void SetDirectEndpoint(IReadOnlyList<string> keys,string? value){}
         public IReadOnlyList<LanNetwork> Networks()=>Array.Empty<LanNetwork>();
         public Task PairBluetooth(Func<string,bool> verify,CancellationToken token)=>Task.CompletedTask;
+        public Task PairDirect(string address,Func<string,bool> verify,CancellationToken token)=>Task.CompletedTask;
         public Task<IReadOnlyList<NearbyDevice>> Discover(LanNetwork network,CancellationToken token)=>Task.FromResult<IReadOnlyList<NearbyDevice>>(Array.Empty<NearbyDevice>());
         public Task PairLan(NearbyDevice device,Func<string,bool> verify,CancellationToken token)=>Task.CompletedTask;
         public void Dispose(){}

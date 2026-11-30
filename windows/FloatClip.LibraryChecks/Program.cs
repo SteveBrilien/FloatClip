@@ -176,6 +176,10 @@ static class Program
             Check(ClipboardOrdering.Order(sortFixture,ClipboardOrdering.Importance).Select(x=>x["id"]!.GetValue<string>()).SequenceEqual(new[]{"a","b","c"}),"desktop importance sort ranks pinned then locked");
             var vault=new ClipboardVault(root,Protect,Unprotect);var source=new JsonObject{["id"]="android-a",["name"]="同名设备",["platform"]="android"};
             string device=vault.Device()["id"]!.GetValue<string>();Check(new ClipboardVault(root,Protect,Unprotect).Device()["id"]!.GetValue<string>()==device,"stable installation identity");
+            var forwardVault=new ClipboardVault(Path.Combine(root,"ForwardPlatform"),Protect,Unprotect);
+            var forwardSource=new JsonObject{["id"]="linux-node",["name"]="Orange Pi ARM64",["platform"]="linux-arm64"};
+            forwardVault.AddText("forward-compatible platform",forwardSource);
+            Check(forwardVault.Load()["entries"]![0]!["source"]!["platform"]!.GetValue<string>()=="linux-arm64","clipboard vault accepts bounded forward-compatible platform identifiers");
             var first=vault.AddText("secret-original",source);var rows=first["entries"]!.AsArray();Check(rows.Count==1,"first item saved");rows[0]!["pinned"]=true;rows[0]!["category"]="工作";
             vault.Commit(first["revision"]!.GetValue<string>(),rows);var repeated=vault.AddText("secret-original",source);Check(repeated["entries"]!.AsArray().Count==1,"dedup within source");Check(repeated["entries"]![0]!["pinned"]!.GetValue<bool>()&&repeated["entries"]![0]!["category"]!.GetValue<string>()=="工作","pin and category preserved");
             var other=(JsonObject)source.DeepClone();other["id"]="android-b";var separate=vault.AddText("secret-original",other);Check(separate["entries"]!.AsArray().Count==2,"same text from distinct devices retained");

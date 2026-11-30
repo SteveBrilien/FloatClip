@@ -4,7 +4,7 @@
 
 | 用途 | 当前资料 |
 | --- | --- |
-| Linux ARM64 / Direct-Reachable 进展 | [Linux ARM64 状态](LINUX_ARM64_STATUS.md) |
+| Linux ARM64 / Direct-Reachable 进展 | [Linux ARM64 状态](LINUX_ARM64_STATUS.md) |\n| Windows build61 紧急修复 | [Windows 剪贴板库与 Direct 重连修复](WINDOWS_BUILD61_HOTFIX_20261130.md) |
 | 本轮修订与未验收项 | [本轮续接、PowerToys兼容与验收边界](TAKEOVER_2026-10-25.md) |
 | Windows 唯一设计规范 | [Design System](design/FLOATCLIP_WINDOWS_DESIGN_SYSTEM.md) |
 | 设计改动记录 | [设计变更](design/CHANGELOG.md) |
@@ -27,3 +27,4 @@
 - [消息来源与多端去重](ISSUE_MULTI_DEVICE_ORIGIN_DEDUP.md)（GitHub #5）
 - [Android 后台剪贴板读取](ISSUE_ANDROID_BACKGROUND_CLIPBOARD.md)（GitHub #6）
 - [悬浮剪贴板排序与搜索](ISSUE_FLOATING_CLIPBOARD_SORT_SEARCH.md)（GitHub #7，低优先级）
+\n## Windows 2026-11-30 紧急修复\n\n- [build61 Hotfix 验收与部署边界](WINDOWS_BUILD61_HOTFIX_20261130.md)\n- GitHub #8 Direct reconnect storm\n- GitHub #9 Windows clipboard vault forward compatibility\n

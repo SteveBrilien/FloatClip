@@ -34,6 +34,8 @@ static class Program
     public static void Main(string[] args)
     {
         SyncProtocol.ValidateDevice(new SyncDevice(Guid.Parse("00000000-0000-0000-0000-000000000003"),"Orange Pi","linux"));Yes(true);
+        SyncProtocol.ValidateDevice(new SyncDevice(Guid.Parse("00000000-0000-0000-0000-000000000004"),"Future node","linux-arm64"));Yes(true);
+        Reject(()=>SyncProtocol.ValidateDevice(new SyncDevice(Guid.Parse("00000000-0000-0000-0000-000000000005"),"Bad node","linux arm64")));
         byte[] pairClient=Enumerable.Range(0,32).Select(i=>(byte)(0xA0+i)).ToArray(),pairServer=Enumerable.Range(0,32).Select(i=>(byte)(0x20+i)).ToArray();
         Yes(TransportPairing.EncodeClientHello(pairClient).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(args[0],"bt-pair-client-hello.bin"))));
         Yes(TransportPairing.Fingerprint(pairClient,pairServer)==File.ReadAllText(Path.Combine(args[0],"bt-pair-code.txt")));

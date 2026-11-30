@@ -62,7 +62,7 @@ public static class SyncProtocol
 
     public static void ValidateDevice(SyncDevice d)
     {
-        if(d.Id==Guid.Empty||string.IsNullOrWhiteSpace(d.Name)||d.Name.Length>80||d.Platform is not("android" or "windows" or "ipad" or "web" or "linux"))throw new IOException("设备身份无效");
+        if(d.Id==Guid.Empty||string.IsNullOrWhiteSpace(d.Name)||d.Name.Length>80||!System.Text.RegularExpressions.Regex.IsMatch(d.Platform??"", "^[a-z][a-z0-9_-]{0,15}$"))throw new IOException("设备身份无效");
     }
     public static void ValidateEntry(SyncEntry e)
     {

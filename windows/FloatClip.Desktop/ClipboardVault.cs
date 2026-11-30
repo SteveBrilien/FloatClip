@@ -497,9 +497,19 @@ public sealed partial class ClipboardVault
     static void ValidateEntries(JsonArray entries)
     {
         if(entries.Count>500)throw new IOException("剪贴板最多保存 500 条");var keys=new HashSet<string>();var imageSizes=new Dictionary<string,long>();var imageHashes=new Dictionary<string,string>();var officeSizes=new Dictionary<string,long>();var officeHashes=new Dictionary<string,string>();
-        foreach(var node in entries){var c=node as JsonObject??throw new IOException("记录格式无效");string id=c["id"]!.GetValue<string>(),text=c["text"]?.GetValue<string>()??"",category=c["category"]!.GetValue<string>(),kind=Kind(c);
+        int index=0;
+        foreach(var node in entries){var c=node as JsonObject??throw new IOException("记录格式无效（记录 "+(index+1)+"）");string id=c["id"]!.GetValue<string>(),text=c["text"]?.GetValue<string>()??"",category=c["category"]!.GetValue<string>(),kind=Kind(c);
             var s=c["source"] as JsonObject??throw new IOException("设备来源无效");string sid=s["id"]!.GetValue<string>(),name=s["name"]!.GetValue<string>(),platform=s["platform"]!.GetValue<string>();
-            if(!System.Text.RegularExpressions.Regex.IsMatch(id,@"^[-a-zA-Z0-9_:]{1,128}$")||!keys.Add(id)||category.Length>80||!System.Text.RegularExpressions.Regex.IsMatch(sid,@"^[-a-zA-Z0-9_:]{1,100}$")||string.IsNullOrWhiteSpace(name)||name.Length>80||platform is not("android" or "windows" or "ipad" or "web" or "linux")||c["createdAt"]!.GetValue<long>()<0||c["updatedAt"]!.GetValue<long>()<0)throw new IOException("剪贴板记录格式无效");
+            string? invalidField=null;
+            if(!System.Text.RegularExpressions.Regex.IsMatch(id,@"^[-a-zA-Z0-9_:]{1,128}$"))invalidField="id";
+            else if(!keys.Add(id))invalidField="duplicate id";
+            else if(category.Length>80)invalidField="category";
+            else if(!System.Text.RegularExpressions.Regex.IsMatch(sid,@"^[-a-zA-Z0-9_:]{1,100}$"))invalidField="source.id";
+            else if(string.IsNullOrWhiteSpace(name)||name.Length>80)invalidField="source.name";
+            else if(!System.Text.RegularExpressions.Regex.IsMatch(platform,"^[a-z][a-z0-9_-]{0,15}$"))invalidField="source.platform";
+            else if(c["createdAt"]!.GetValue<long>()<0)invalidField="createdAt";
+            else if(c["updatedAt"]!.GetValue<long>()<0)invalidField="updatedAt";
+            if(invalidField!=null)throw new IOException("剪贴板记录格式无效（记录 "+(index+1)+"："+invalidField+"）");
             if(kind=="text"){if(string.IsNullOrWhiteSpace(text)||text.Length>1000000)throw new IOException("剪贴板文字格式无效");}
             else if(kind=="image"){
                 string imageRef=c["imageRef"]?.GetValue<string>()??"",hash=c["imageSha256"]?.GetValue<string>()??"",mime=c["mimeType"]?.GetValue<string>()??"";long bytes=c["imageBytes"]?.GetValue<long>()??0,width=c["imageWidth"]?.GetValue<long>()??0,height=c["imageHeight"]?.GetValue<long>()??0;
@@ -508,6 +518,7 @@ public sealed partial class ClipboardVault
                 _=ValidateOfficeMetadata(c,officeSizes,officeHashes);
             }else throw new IOException("剪贴板记录类型无效");
             _=c["pinned"]!.GetValue<bool>();if(c["locked"]!=null)_=c["locked"]!.GetValue<bool>();
+            index++;
         }
         if(imageSizes.Values.Sum()>MaximumImageStorageBytes)throw new IOException("图片存储已满（64 MiB），请先整理普通图片记录");
         if(officeSizes.Values.Sum()>MaximumOfficeStorageBytes)throw new IOException("Office 可编辑剪贴板存储已满（64 MiB），请先整理普通记录");

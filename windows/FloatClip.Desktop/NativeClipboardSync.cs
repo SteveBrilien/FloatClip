@@ -57,6 +57,9 @@ public sealed class NativeClipboardSync: IDisposable
     }
     readonly ConcurrentDictionary<string,DirectAttempt> directAttempts=new();
     readonly ConcurrentDictionary<string,long> directCooldowns=new();
+    // A TCP+token handshake is not a ready clipboard session until the FCP Hello arrives.
+    // Keep failed application handshakes out of the immediate reconnect loop.
+    readonly ConcurrentDictionary<string,long> directReconnectCooldowns=new();
     readonly ConcurrentDictionary<string,byte> preparingDirectImage=new();
     readonly SemaphoreSlim wake=new(0,1);
     readonly ConcurrentDictionary<string,Link> links=new();
@@ -83,14 +86,14 @@ public sealed class NativeClipboardSync: IDisposable
     {
         if(pairs.GetByKey(relationKey).Length!=32)throw new IOException("设备授权不存在");
         if(!IPAddress.TryParse(address,out var ip)||!Enum.TryParse<DirectPath>(path,true,out var directPath))throw new IOException("直连地址无效");
-        pairs.RememberDirectEndpoint(relationKey,new DirectEndpoint(ip,port,directPath));blocked.TryRemove(relationKey,out _);Signal();
+        pairs.RememberDirectEndpoint(relationKey,new DirectEndpoint(ip,port,directPath));blocked.TryRemove(relationKey,out _);directReconnectCooldowns.TryRemove(relationKey,out _);Signal();
     }
     public string? DirectEndpointValue(string relationKey)=>pairs.GetDirectEndpoint(relationKey)?.Encode();
     public void SetDirectEndpointValue(string relationKey,string? value)
     {
         if(pairs.GetByKey(relationKey).Length!=32)throw new IOException("设备授权不存在");
-        if(string.IsNullOrWhiteSpace(value)){pairs.ClearDirectEndpoint(relationKey);Signal();return;}
-        var endpoint=DirectEndpoint.Parse(value);pairs.RememberDirectEndpoint(relationKey,endpoint);blocked.TryRemove(relationKey,out _);Signal();
+        if(string.IsNullOrWhiteSpace(value)){pairs.ClearDirectEndpoint(relationKey);directReconnectCooldowns.TryRemove(relationKey,out _);Signal();return;}
+        var endpoint=DirectEndpoint.Parse(value);pairs.RememberDirectEndpoint(relationKey,endpoint);blocked.TryRemove(relationKey,out _);directReconnectCooldowns.TryRemove(relationKey,out _);Signal();
     }
     DirectEndpoint? EffectiveDirectEndpoint(string key)
     {
@@ -225,7 +228,7 @@ public sealed class NativeClipboardSync: IDisposable
     {
         if(!enabled)throw new IOException("请先开启共享剪贴板");
         if(!Automatic)throw new IOException("请先在同步选项中开启自动连接");
-        blocked.Clear();EnsureBluetooth();bluetooth?.Nudge();Signal();SetStatus("正在重新连接已授权设备");
+        blocked.Clear();directReconnectCooldowns.Clear();EnsureBluetooth();bluetooth?.Nudge();Signal();SetStatus("正在重新连接已授权设备");
     }
     public bool MayApply(SyncEntry entry,long grant)=>enabled&&!disposed&&engine.MayApply(entry,grant);
     public void Configure(bool on,bool sending,bool receiving,bool applying,bool automatic)
@@ -241,7 +244,7 @@ public sealed class NativeClipboardSync: IDisposable
     }
     bool FileAllowed(string key)=>enabled&&!disposed&&pairs.GetByKey(key).Length==32&&(!engine.Snapshot().Peers.TryGetValue(key,out var peer)||peer.Enabled);
     public void SetPeerEnabled(string relationKey,bool on){if(pairs.GetByKey(relationKey).Length!=32)throw new IOException("设备授权不存在");engine.SetPeerEnabled(relationKey,on);if(!on){DropImagePeer(relationKey);if(links.TryGetValue(relationKey,out var link))Remove(relationKey,link);}else TrySendImage(relationKey);Changed?.Invoke();}
-    public void Forget(string relationKey){pairs.RemoveKey(relationKey);engine.Forget(relationKey);DropImagePeer(relationKey);}
+    public void Forget(string relationKey){directReconnectCooldowns.TryRemove(relationKey,out _);pairs.RemoveKey(relationKey);engine.Forget(relationKey);DropImagePeer(relationKey);}
     public void Start()
     {
         if(Interlocked.Exchange(ref started,1)!=0){if(enabled&&Automatic)EnsureBluetooth();return;}
@@ -481,12 +484,12 @@ public sealed class NativeClipboardSync: IDisposable
     }
     void Send(string key,Frame frame){if(enabled&&!disposed&&pairs.GetByKey(key).Length==32&&links.TryGetValue(key,out var link))link.Queue(frame);}
     void SetStatus(string status){Status=status;Changed?.Invoke();}
-    void NetworkChanged(object? sender,EventArgs args)=>Signal();
+    void NetworkChanged(object? sender,EventArgs args){directReconnectCooldowns.Clear();Signal();}
     void Signal(){try{wake.Release();}catch(SemaphoreFullException){}catch(ObjectDisposedException){}}
     void AuthorizationChanged()
     {
         foreach(var key in engine.Snapshot().Peers.Keys.ToArray())if(pairs.GetByKey(key).Length!=32){if(links.TryGetValue(key,out var link))Remove(key,link);engine.Forget(key);DropImagePeer(key);}
-        blocked.Clear();Signal();Changed?.Invoke();
+        blocked.Clear();directReconnectCooldowns.Clear();Signal();Changed?.Invoke();
     }
     public async Task PairBluetoothAsync(Func<string,bool> verify,CancellationToken cancellation)
     {
@@ -506,7 +509,7 @@ public sealed class NativeClipboardSync: IDisposable
         if(!enabled)throw new IOException("请先开启剪贴板共享");if(!IPAddress.TryParse(address.Trim(),out var ip))throw new IOException("请输入可达设备的 IP 地址");
         var endpoint=new DirectEndpoint(ip,DirectListenerPort,DirectPath.P2P);string? relation=null;
         await DirectPairingTransport.PairAsync(ip,24583,verify,token=>{relation=pairs.PutDirect(token,endpoint);},()=>{if(relation!=null)pairs.RemoveKey(relation);},cancellation);
-        if(relation==null)throw new IOException("直连授权未保存");blocked.TryRemove(relation,out _);SetStatus("直连设备已授权 · 正在建立 P2P 加密同步");
+        if(relation==null)throw new IOException("直连授权未保存");blocked.TryRemove(relation,out _);directReconnectCooldowns.TryRemove(relation,out _);SetStatus("直连设备已授权 · 正在建立 P2P 加密同步");
         if(Automatic)await ConnectDirect(relation,endpoint,cancellation);else Signal();
     }
 
@@ -550,17 +553,30 @@ public sealed class NativeClipboardSync: IDisposable
         try
         {
             if(disposed||!enabled||!Automatic||pairs.GetByKey(key).Length!=32)return false;
-            if(links.TryGetValue(key,out var existing)&&existing.Kind.StartsWith("DIRECT-",StringComparison.Ordinal))return true;
+            if(links.TryGetValue(key,out var existing)&&existing.Kind.StartsWith("DIRECT-",StringComparison.Ordinal))return existing.Ready;
             byte[] token=pairs.GetByKey(key);direct=await DirectTcpTransport.ConnectAsync(endpoint,token,1800,cancellation);
             if(disposed||!enabled||!Automatic||pairs.GetByKey(key).Length!=32){direct.Dispose();return false;}
             var captured=direct;session=new Session(captured.Stream,captured.Dispose,cache,true,true);direct=null;
             AttachSession(key,session,endpoint.Label);
-            bool admitted=links.TryGetValue(key,out var attached)&&ReferenceEquals(attached.Session,session);
-            if(admitted){pairs.RememberDirectEndpoint(key,endpoint,captured.HandshakeMilliseconds);Trace("direct-endpoint-ready",new{path=endpoint.Label,handshakeMs=captured.HandshakeMilliseconds});return true;}
-            session.Dispose();return false;
+            if(!links.TryGetValue(key,out var attached)||!ReferenceEquals(attached.Session,session)){session.Dispose();return false;}
+            pairs.RememberDirectEndpoint(key,endpoint,captured.HandshakeMilliseconds);
+            Trace("direct-endpoint-ready",new{path=endpoint.Label,handshakeMs=captured.HandshakeMilliseconds});
+            // Do not report success at TCP admission. Wait for the authenticated FCP Hello,
+            // otherwise ReconnectLoop resets backoff and can create a new session every 8s.
+            long deadline=Environment.TickCount64+7500;
+            while(Environment.TickCount64<deadline&&!cancellation.IsCancellationRequested)
+            {
+                if(attached.Ready){directReconnectCooldowns.TryRemove(key,out _);return true;}
+                if(attached.Session.IsClosed||!links.TryGetValue(key,out var current)||!ReferenceEquals(current,attached))break;
+                await Task.Delay(100,cancellation);
+            }
+            if(links.TryGetValue(key,out var active)&&ReferenceEquals(active,attached))Remove(key,attached);
+            directReconnectCooldowns[key]=Environment.TickCount64+30000;
+            Trace("direct-hello-timeout",new{path=endpoint.Label,cooldownMs=30000});
+            return false;
         }
         catch(OperationCanceledException){session?.Dispose();direct?.Dispose();throw;}
-        catch(IOException){session?.Dispose();direct?.Dispose();return false;}
+        catch(IOException e){session?.Dispose();direct?.Dispose();directReconnectCooldowns[key]=Environment.TickCount64+10000;Trace("direct-connect-failed",new{error=e.GetType().Name,cooldownMs=10000});return false;}
         finally{connecting.TryRemove(attemptKey,out _);}
     }
     void AttachSession(string key,Session session,string kind)
@@ -652,8 +668,10 @@ public sealed class NativeClipboardSync: IDisposable
                 {
                     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,OperationToken);
                     var snapshot=engine.Snapshot();
+                    long nowTick=Environment.TickCount64;
+                    foreach(var cooldown in directReconnectCooldowns.ToArray())if(cooldown.Value<=nowTick)directReconnectCooldowns.TryRemove(cooldown.Key,out _);
                     var directTargets=pairs.Keys().Select(key=>(Key:key,Endpoint:EffectiveDirectEndpoint(key)))
-                        .Where(row=>row.Endpoint!=null&&!blocked.ContainsKey(row.Key)&&(!links.TryGetValue(row.Key,out var current)||current.Priority<4)&&(!snapshot.Peers.TryGetValue(row.Key,out var peer)||peer.Enabled)).ToArray();
+                        .Where(row=>row.Endpoint!=null&&!blocked.ContainsKey(row.Key)&&(!directReconnectCooldowns.TryGetValue(row.Key,out long retryAt)||retryAt<=nowTick)&&(!links.TryGetValue(row.Key,out var current)||current.Priority<4)&&(!snapshot.Peers.TryGetValue(row.Key,out var peer)||peer.Enabled)).ToArray();
                     bool found=directTargets.Length>0&&(await Task.WhenAll(directTargets.Select(async row=>
                     {
                         try{return await ConnectDirect(row.Key,row.Endpoint!,attempt.Token);}catch(OperationCanceledException)when(lifetime.IsCancellationRequested){throw;}catch{return false;}
@@ -683,6 +701,11 @@ public sealed class NativeClipboardSync: IDisposable
                     }
                     bool attempted=directTargets.Length>0||pending.Length>0;
                     if(attempted){failures=found?0:Math.Min(failures+1,5);delay=Math.Min(30000,1000*(1<<failures))+Random.Shared.Next(0,800);}
+                    else if(directReconnectCooldowns.Count>0)
+                    {
+                        long next=directReconnectCooldowns.Values.Where(value=>value>Environment.TickCount64).DefaultIfEmpty(Environment.TickCount64+30000).Min();
+                        delay=(int)Math.Clamp(next-Environment.TickCount64,1000,30000);
+                    }
                 }
                 await wake.WaitAsync(TimeSpan.FromMilliseconds(delay),lifetime.Token);
             }

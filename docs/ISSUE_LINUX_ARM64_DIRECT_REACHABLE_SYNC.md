@@ -199,3 +199,13 @@ Remaining high-priority work: interactive pairing UX, Android/Windows endpoint U
 - Hub accepts authenticated inbound peers and independently reconnects outbound peers with bounded backoff. Removing a relation disconnects/forgets that peer without disturbing other sessions.
 - `FLOATCLIP_ENDPOINT_DIR` supports per-relation BondProxy/E2E route feeds (`<relation>.endpoint`); single-peer `FLOATCLIP_ENDPOINT_FILE` remains supported. Endpoint data is routing only and never grants trust.
 - Linux package now includes a compact ARM64 `jlink` Java runtime, so installed service does not depend on a system JRE/JDK.
+
+
+### 2026-11-30 real cross-network bidirectional sync milestone
+
+Windows and Orange Pi were on different networks and could not directly reach each other over LAN/Tailscale. FloatClip-specific BondProxy pairing/sync tunnels both selected the UDP Direct path. The real Windows sync engine paired with Linux and then completed bidirectional clipboard delivery:
+
+- Windows -> Linux marker `FC-WIN-LINUX-DIRECT-20261130-1853` persisted in Linux encrypted history with Windows provenance and was ACKed.
+- Linux X11 -> Windows marker `FC-LINUX-WIN-DIRECT-20261130-1900` arrived at Windows with `OrangePi/linux` provenance.
+
+This uncovered and fixed packaged-runtime EC provider omission, persistent-session catalog negotiation mismatch, and stale same-relation session replacement after NAT/proxy reconnect. Linux regression is now 114 checks plus a packaged-runtime crypto smoke check.

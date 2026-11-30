@@ -80,10 +80,31 @@ final class PrivateState implements ClipboardSync.Storage {
     }
     public synchronized byte[] load()throws Exception {Path f=root.resolve("sync.bin");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?open(read(f,1024*1024),"sync-v1"):null;}
     public synchronized void save(byte[] data)throws Exception {if(data.length>1024*1024-28)throw new IOException("Sync state too large");atomic(root.resolve("sync.bin"),seal(data,"sync-v1"));}
+    static final class HistoryRow {
+        final UUID id,sourceId;final String sourceName,sourcePlatform,text;final long createdAt;
+        HistoryRow(UUID id,UUID sourceId,String sourceName,String sourcePlatform,long createdAt,String text){this.id=id;this.sourceId=sourceId;this.sourceName=sourceName;this.sourcePlatform=sourcePlatform;this.createdAt=createdAt;this.text=text;}
+    }
     synchronized void history(ClipboardSync.Entry entry)throws Exception {
         String fileName="history-"+entry.id+".bin";Path file=root.resolve(fileName);
-        if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))atomic(file,seal(entry.text.getBytes(StandardCharsets.UTF_8),fileName));
+        if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS)){
+            ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(DataOutputStream out=new DataOutputStream(bytes)){
+                out.writeInt(0x46434832);out.writeLong(entry.id.getMostSignificantBits());out.writeLong(entry.id.getLeastSignificantBits());
+                out.writeLong(entry.source.id.getMostSignificantBits());out.writeLong(entry.source.id.getLeastSignificantBits());
+                out.writeUTF(entry.source.name);out.writeUTF(entry.source.platform);out.writeLong(entry.createdAt);byte[] text=entry.text.getBytes(StandardCharsets.UTF_8);out.writeInt(text.length);out.write(text);
+            }
+            atomic(file,seal(bytes.toByteArray(),fileName));
+        }
         // Bound the history cache; durable core cursor separately suppresses replay.
         try(var stream=Files.list(root)){var history=stream.filter(p->p.getFileName().toString().matches("history-[0-9a-f-]{36}\\.bin")).sorted(Comparator.comparingLong(p->{try{return Files.getLastModifiedTime(p,LinkOption.NOFOLLOW_LINKS).toMillis();}catch(IOException e){return Long.MAX_VALUE;}})).toList();int excess=history.size()-128;for(Path candidate:history){if(excess<=0)break;if(!candidate.equals(file)){Files.deleteIfExists(candidate);excess--;}}}
     }
+    synchronized List<HistoryRow> historyRows()throws Exception {
+        List<HistoryRow> rows=new ArrayList<>();try(var stream=Files.list(root)){for(Path file:stream.filter(p->p.getFileName().toString().matches("history-[0-9a-f-]{36}\\.bin")).toList()){
+            String name=file.getFileName().toString();UUID fallback=UUID.fromString(name.substring(8,name.length()-4));byte[] plain=open(read(file,MAX_HISTORY_FILE),name);
+            if(plain.length>=4&&ByteBuffer.wrap(plain,0,4).getInt()==0x46434832){
+                try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(plain))){in.readInt();UUID id=new UUID(in.readLong(),in.readLong()),source=new UUID(in.readLong(),in.readLong());String sourceName=in.readUTF(),platform=in.readUTF();long created=in.readLong();int n=in.readInt();if(n<1||n>ClipboardSync.MAX_BYTES||in.available()!=n)throw new IOException("Invalid history row");byte[] text=in.readNBytes(n);rows.add(new HistoryRow(id,source,sourceName,platform,created,new String(text,StandardCharsets.UTF_8)));}
+            } else {rows.add(new HistoryRow(fallback,new UUID(0,0),"Unknown","unknown",Files.getLastModifiedTime(file).toMillis(),new String(plain,StandardCharsets.UTF_8)));}
+        }}
+        rows.sort(Comparator.comparingLong((HistoryRow row)->row.createdAt).reversed());return rows;
+    }
+    private static final int MAX_HISTORY_FILE=ClipboardSync.MAX_BYTES+1024;
 }

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+jar=${FLOATCLIP_LINUX_JAR:-$HOME/.local/lib/floatclip/floatclip-linux.jar}
+java_bin=${FLOATCLIP_JAVA:-$HOME/.local/lib/floatclip/runtime/bin/java}
+[[ -x $java_bin ]] || java_bin=$(command -v java)
+exec "$java_bin" -Djava.awt.headless=false -cp "$jar" com.floatclip.linux.LinuxDesktop "${FLOATCLIP_STATE_DIR:-$HOME/.local/share/floatclip}"

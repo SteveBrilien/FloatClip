@@ -57,6 +57,9 @@ public final class Main {
     }
     public static void main(String[] args)throws Exception {
         if(args.length==1&&args[0].equals("x11-selftest")){X11SelfTest.run();return;}
+        if(args.length==2&&args[0].equals("x11-write-text")){try(X11ClipboardBackend clipboard=new X11ClipboardBackend()){clipboard.writeText(args[1]);Thread.sleep(1500);}System.out.println("written");return;}
+        if(args.length==3&&args[0].equals("x11-write-text-hold")){long hold=Long.parseLong(args[2]);if(hold<100||hold>10000)throw new IllegalArgumentException("Hold must be 100..10000 ms");try(X11ClipboardBackend clipboard=new X11ClipboardBackend()){clipboard.writeText(args[1]);Thread.sleep(hold);}System.out.println("written hold_ms="+hold);return;}
+        if(args.length==3&&args[0].equals("history-contains")){PrivateState state=new PrivateState(Path.of(args[1]));for(PrivateState.HistoryRow row:state.historyRows())if(row.text.equals(args[2])){System.out.println("MATCH source="+row.sourceName+" platform="+row.sourcePlatform+" id="+row.id);return;}System.out.println("MISS");System.exit(1);return;}
         if(args.length==2&&args[0].equals("init")){
             PrivateState state=new PrivateState(Path.of(args[1]));System.out.println("Initialized private state; device ID: "+state.identity());return;
         }
@@ -67,8 +70,8 @@ public final class Main {
         }
         if(args.length==3&&args[0].equals("pair-listen")){
             PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);String bind=System.getenv().getOrDefault("FLOATCLIP_PAIR_LISTEN_ENDPOINT","0.0.0.0:"+pairPort());InetSocketAddress at=listenAddress(bind);String[] relation={null};DirectEndpoint[] endpoint={null};
-            try(ServerSocket server=new ServerSocket()){server.setReuseAddress(true);server.bind(at,4);System.out.println("waiting for one direct pairing on "+bind);try(Socket socket=server.accept()){socket.setTcpNoDelay(true);socket.setSoTimeout(75000);endpoint[0]=new DirectEndpoint(socket.getInetAddress(),24582,DirectEndpoint.Path.P2P);byte[] token=DirectPairing.accept(socket.getInputStream(),socket.getOutputStream(),Main::verifyPairCode,value->relation[0]=registry.put(args[2],value,endpoint[0]));if(relation[0]==null)relation[0]=PeerRegistry.relation(token);}}
-            System.out.println("paired relation="+relation[0]+" path="+endpoint[0].label()+" endpoint="+endpoint[0].socket());return;
+            try(ServerSocket server=new ServerSocket()){server.setReuseAddress(true);server.bind(at,4);System.out.println("waiting for one direct pairing on "+bind);try(Socket socket=server.accept()){socket.setTcpNoDelay(true);socket.setSoTimeout(75000);InetAddress remote=socket.getInetAddress();endpoint[0]=remote.isLoopbackAddress()?null:new DirectEndpoint(remote,24582,DirectEndpoint.Path.P2P);byte[] token=DirectPairing.accept(socket.getInputStream(),socket.getOutputStream(),Main::verifyPairCode,value->relation[0]=registry.put(args[2],value,endpoint[0]));if(relation[0]==null)relation[0]=PeerRegistry.relation(token);}}
+            System.out.println("paired relation="+relation[0]+(endpoint[0]==null?" path=DIRECT-INBOUND-PROXY endpoint=unset":" path="+endpoint[0].label()+" endpoint="+endpoint[0].socket()));return;
         }
         if(args.length==4&&args[0].equals("peer-generate")){
             PrivateState state=new PrivateState(Path.of(args[1]));byte[] token=new byte[32];new SecureRandom().nextBytes(token);Path output=Path.of(args[3]).toAbsolutePath().normalize();PrivateState.create(output,token);String relation=new PeerRegistry(state).put(args[2],token,null);System.out.println("relation="+relation+" token_file="+output);return;
@@ -83,6 +86,7 @@ public final class Main {
         if(args.length==5&&args[0].equals("peer-set-endpoint")){
             PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint.Path path=DirectEndpoint.Path.valueOf(args[4].toUpperCase(java.util.Locale.ROOT));DirectEndpoint value=endpoint(args[3],path);new PeerRegistry(state).endpoint(args[2],value);System.out.println(value.label()+" "+value.socket());return;
         }
+        if(args.length==3&&args[0].equals("peer-clear-endpoint")){PrivateState state=new PrivateState(Path.of(args[1]));new PeerRegistry(state).endpoint(args[2],null);System.out.println("endpoint=unset");return;}
         if(args.length==3&&args[0].equals("probe-peer")){
             PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);registry.migrateLegacyIfNeeded();PeerRegistry.Peer peer=registry.get(args[2]);if(peer==null||peer.endpoint==null)throw new java.io.IOException("Trusted peer endpoint missing");
             EndpointProvider routes=provider(state,peer.endpoint);DirectEndpoint candidate=routes.current();try(DirectTcp.Link link=DirectTcp.connect(candidate.socket(),peer.token,HANDSHAKE_MS)){java.util.UUID id=java.util.UUID.randomUUID();long start=System.nanoTime();ShareWire.write(link.streams.output,new ShareWire.Frame(ClipboardSync.PING,id,new byte[0]));ShareWire.Frame reply=ShareWire.read(link.streams.input);long rtt=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);if(reply==null||reply.type!=ClipboardSync.PONG||!reply.id.equals(id)||reply.data.length!=0)throw new java.io.IOException("Invalid probe reply");registry.endpoint(peer.relation,candidate);System.out.println("peer="+peer.name+" path="+candidate.label()+" endpoint="+candidate.socket()+" source="+routes.source()+" authenticated_handshake_ms="+link.handshakeMillis+" rtt_ms="+rtt);}return;
@@ -114,6 +118,6 @@ public final class Main {
         if(args.length==4&&(args[0].equals("listen")||args[0].equals("connect"))){
             PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint value=endpoint(args[3],DirectEndpoint.Path.MANUAL),saved=state.endpoint();if(saved!=null&&saved.address.equals(value.address)&&saved.port==value.port)value=new DirectEndpoint(value.address,value.port,saved.path);runDaemon(state,args[2],state.token(),args[0].equals("listen"),value,provider(state,value),state::endpoint);return;
         }
-        System.err.println("Usage: x11-selftest | init DIR | pair-connect DIR PEER_NAME IP [P2P|TAILSCALE|LAN|MANUAL] | pair-listen DIR PEER_NAME | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
+        System.err.println("Usage: x11-selftest | x11-write-text TEXT | x11-write-text-hold TEXT MS | history-contains DIR TEXT | init DIR | pair-connect DIR PEER_NAME IP [P2P|TAILSCALE|LAN|MANUAL] | pair-listen DIR PEER_NAME | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | peer-clear-endpoint DIR RELATION | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
     }
 }

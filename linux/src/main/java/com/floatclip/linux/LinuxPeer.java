@@ -70,14 +70,25 @@ final class LinuxPeer implements AutoCloseable {
                 }
             }
             public void notice(String message){}
+            // Windows persistent Direct sessions publish their file catalog immediately
+            // after HELLO. Linux does not expose shared files yet, but the capability must
+            // still be negotiated so clipboard sync is not torn down by that harmless frame.
+            public void catalog(byte[] data)throws Exception { if(data==null||data.length<2||data.length>ShareWire.MAX_TEXT)throw new IOException("Invalid file catalog"); }
+            public void failure(Exception problem){System.err.println("sync-failure relation="+relation.substring(0,12)+" error="+problem.getClass().getSimpleName()+" message="+(problem.getMessage()==null?"":problem.getMessage()));}
             public void rejected(ShareWire.Offer offer){synchronized(LinuxPeer.this){ClipboardImageTransfer.Meta meta=ClipboardImageTransfer.tryParse(offer.name);if(meta!=null)finishImagePeer(relation,meta.id,true);}}
             public void fileFailed(String message){synchronized(LinuxPeer.this){imageSending.remove(relation);deleteImageTemp(relation);}}
             public void closed(){synchronized(LinuxPeer.this){if(active.remove(relation,self.get())){imageSending.remove(relation);deleteImageTemp(relation);engine.disconnected(relation);}}}
-            public void sync(ShareWire.Frame f)throws Exception{if(active.get(relation)==self.get()){engine.accept(relation,f,System.currentTimeMillis());synchronized(LinuxPeer.this){trySendImage(relation);}}}
-        },true,false);
+            public void sync(ShareWire.Frame f)throws Exception{if(active.get(relation)==self.get()){System.err.println("sync-frame relation="+relation.substring(0,12)+" type="+f.type+" bytes="+f.data.length);engine.accept(relation,f,System.currentTimeMillis());System.err.println("sync-accepted relation="+relation.substring(0,12)+" type="+f.type);synchronized(LinuxPeer.this){trySendImage(relation);}}}
+        },true,true);
         self.set(session);
         synchronized(this){
-            ShareSession existing=active.putIfAbsent(relation,session);if(existing!=null&&!existing.isClosed()){session.close();return;}if(existing!=null)active.replace(relation,existing,session);
+            ShareSession existing=active.get(relation);
+            if(existing!=null&&!existing.isClosed()&&existing.hasActiveFile()){session.close();return;}
+            active.put(relation,session);
+            // A freshly authenticated connection supersedes an idle/stale session for the
+            // same trust relation. This is essential when NAT/BondProxy leaves the old TCP
+            // stream half-open while a device has already reconnected on a new route.
+            if(existing!=null&&existing!=session)existing.close();
             try{engine.connected(relation);session.start();}catch(Exception e){active.remove(relation,session);session.close();throw e;}
         }
     }

@@ -40,7 +40,10 @@ public final class LinuxPeerChecks {
             MemoryClipboard ca=new MemoryClipboard("pre-existing A"),cb=new MemoryClipboard("pre-existing B");
             try(LinuxPeer a=new LinuxPeer(ca,sa,"Linux A");LinuxPeer b=new LinuxPeer(cb,sb,"Linux B")){
                 a.sample();b.sample();link(a,b,token,worker);Thread.sleep(150);yes(ca.textWrites==0&&cb.textWrites==0&&ca.imageWrites==0&&cb.imageWrites==0);
-                ca.value="Linux → Linux 中文 📋";a.sample();await(()->Objects.equals(cb.value,ca.value));b.sample();Thread.sleep(150);yes(ca.textWrites==0&&cb.textWrites==1);yes(history(sb.root)==1);
+                // A second authenticated path must replace an idle stale session instead of
+                // being rejected forever by a half-open NAT/proxy stream.
+                link(a,b,token,worker);await(()->a.ready()&&b.ready());yes(a.connectedCount()==1&&b.connectedCount()==1);
+                ca.value="Linux → Linux 中文 📋";a.sample();await(()->Objects.equals(cb.value,ca.value));b.sample();Thread.sleep(150);yes(ca.textWrites==0&&cb.textWrites==1);yes(history(sb.root)==1);var receivedRows=sb.historyRows();yes(receivedRows.size()==1&&receivedRows.get(0).sourceName.equals("Linux A"));yes(receivedRows.get(0).text.equals(ca.value)&&receivedRows.get(0).sourcePlatform.equals("linux"));
                 cb.value="return text";b.sample();await(()->Objects.equals(ca.value,"return text"));a.sample();Thread.sleep(150);yes(cb.textWrites==1&&ca.textWrites==1);yes(history(sa.root)==1);
                 ClipboardBackend.ImageData image=png(0xff336699);ca.image=image;ca.value=null;a.sample();await(()->cb.image!=null&&Arrays.equals(cb.image.png,image.png));yes(cb.imageWrites==1&&cb.textWrites==1);b.sample();Thread.sleep(120);yes(ca.imageWrites==0); // remote apply does not echo
                 ClipboardBackend.ImageData reply=png(0xff884422);cb.image=reply;cb.value=null;b.sample();await(()->ca.image!=null&&Arrays.equals(ca.image.png,reply.png));yes(ca.imageWrites==1);a.sample();

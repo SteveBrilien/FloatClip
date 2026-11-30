@@ -16,6 +16,7 @@ Target: Orange Pi AIpro / Ubuntu 22.04 aarch64 / X11 first
 - First pairing over reachable IP with SAS confirmation, ephemeral P-256 ECDH and AES-GCM token exchange. Pairing port 24583; authenticated sync port 24582.
 - ARM64 jlink runtime bundled with the package; no system JRE is required after installation.
 - User systemd service and install script; autostart uses `default.target` (the Orange Pi user manager has no active `graphical-session.target`), and the launcher retries until X11 is available. Installer enables but does not immediately start the service before credentials/configuration are ready.
+- First Linux desktop control surface (`floatclip-linux-desktop`): clipboard history/search with provenance, trusted device/endpoints, Hub start/stop/restart, copy-back to X11, and first P2P pairing with SAS confirmation. It uses the same encrypted state as the background Hub and can be closed without stopping sync.
 
 ## Latest verification (2026-11-30)
 
@@ -24,23 +25,38 @@ Target: Orange Pi AIpro / Ubuntu 22.04 aarch64 / X11 first
 | Direct TCP | 12 passed |
 | Direct pairing | 6 passed |
 | Dynamic endpoint provider | 6 passed |
-| Peer registry | 10 passed |
+| Peer registry | 11 passed |
 | Hub lifecycle | 4 passed |
-| Linux peer text/PNG, retry, persistence | 39 passed |
+| Linux peer text/PNG, retry, persistence | 45 passed |
 | Multi-peer fan-out and per-peer ACK | 23 passed |
 | systemd service configuration | 7 passed |
-| **Linux regression total** | **107 passed** |
+| **Linux regression total** | **114 passed** |
+
+
+### Real cross-network acceptance
+
+A real Windows 10/11 workstation and the Orange Pi were on different networks. Windows had no working Tailscale service and could not reach the Orange Pi LAN address directly. Two FloatClip-specific BondProxy tunnels were created: pairing (`127.0.0.1:29123` -> Linux `24583`) and sync (`127.0.0.1:29124` -> Linux `24582`). Both selected `PATH_SELECTED=direct`, not relay.
+
+- Windows -> Linux: `FC-WIN-LINUX-DIRECT-20261130-1853` was sent by the real Windows `NativeClipboardSync`, accepted by the Linux Hub, persisted in encrypted history, and acknowledged. Linux history reports `source=ADMINISTRATOR platform=windows`.
+- Linux -> Windows: a real X11 clipboard marker `FC-LINUX-WIN-DIRECT-20261130-1900` was sampled by the Linux Hub and delivered to Windows; the Windows receiver reported `SOURCE=OrangePi/linux`.
+- This is the first verified **bidirectional real-device FloatClip sync** for Linux over a cross-network BondProxy direct path.
+
+Real-device QA also found and fixed three distribution/reconnect defects:
+
+1. The trimmed jlink runtime lacked `jdk.crypto.ec`, so P-256 first pairing failed only in the packaged runtime. `jdk.crypto.ec` is now bundled and `RuntimeCryptoCheck` executes against the packaged runtime at build time.
+2. Windows persistent Direct sessions send a file-catalog frame after HELLO; Linux had disabled catalog negotiation and therefore closed the session before clipboard frames. Linux now negotiates the capability and safely ignores catalog contents until Linux shared-file UI is implemented.
+3. A half-open NAT/BondProxy TCP stream could block a newer authenticated connection for the same relation. A new authenticated idle session now supersedes the old one (active file transfers remain protected). Regression coverage exercises this replacement.
 
 `./linux/build.sh` succeeded on aarch64. The generated runtime binary is ELF 64-bit ARM aarch64. `linux/qa/physical-x11-qa.sh selftest` also succeeded on the real host LightDM session (`DISPLAY=:0`, `/home/orangepi/.Xauthority`): text and PNG clipboard round-trips passed and the previous clipboard contents were restored.
 
 ## Next work, in priority order
 
-1. Pair the real vivo Android device with Linux through the new P2P flow; verify text and PNG in both directions.
-2. Pair Windows and verify three-platform direct sync, reconnect and offline catch-up.
-3. Enable/start the installed user service after trusted peers are provisioned; validate default.target autostart, restart and network transitions.
-4. Measure actual LAN/Tailscale/BondProxy handshake and clipboard RTT with the real devices.
-5. Implement the protocol-wide origin identity / dedupe / relay-loop model in GitHub issue #5. The current shared core authenticates the immediate peer; it does not yet implement general multi-hop event forwarding.
-6. Add Wayland support after X11 service acceptance; relay fallback remains a separate later stage.
+1. Install the latest Android build once the vivo device is unlocked; pair Android <-> Linux and verify text/PNG in both directions.
+2. Keep developing the Linux desktop client toward the FloatClip visual design, then add shared-file management and diagnostics.
+3. Run sustained Windows <-> Linux reconnect/offline tests and measure clipboard latency/RTT on BondProxy Direct.
+4. Enable persistent user-service autostart only after the real-device routes are finalized; validate reboot and network transitions.
+5. Implement the protocol-wide origin identity / dedupe / relay-loop model in GitHub issue #5 before enabling general multi-hop forwarding.
+6. Add Wayland support after X11 acceptance; relay fallback remains a separate later stage.
 
 ## Related tracking
 

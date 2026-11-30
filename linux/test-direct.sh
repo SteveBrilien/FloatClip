@@ -8,6 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$javac" -d "$work" share-core/src/main/java/com/floatclip/share/*.java linux/src/main/java/com/floatclip/linux/*.java linux/src/test/java/com/floatclip/linux/*.java
 "$java" -cp "$work" com.floatclip.linux.DirectTcpChecks
+"$java" -cp "$work" com.floatclip.linux.DirectPairingChecks
 "$java" -cp "$work" com.floatclip.linux.EndpointProviderChecks
 "$java" -cp "$work" com.floatclip.linux.PeerRegistryChecks
 "$java" -cp "$work" com.floatclip.linux.LinuxHubChecks

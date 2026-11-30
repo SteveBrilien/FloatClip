@@ -92,3 +92,21 @@ FLOATCLIP_ENDPOINT_DIR=/run/user/1000/floatclip/endpoints
 `linux/build.sh` creates both the small application JAR and a trimmed Java 17 `jlink` runtime (`java.base` + `java.desktop`). `install-user.sh` installs that runtime under `~/.local/lib/floatclip/runtime`, and the launcher prefers it, so the daemon does not depend on a system JDK/JRE or on the development checkout.
 
 The launcher discovers the current user's X11 socket and readable Xauthority when LightDM/systemd did not import `DISPLAY`/`XAUTHORITY`. It never runs `xhost +`. The systemd unit intentionally leaves `PrivateTmp` disabled because the real X11 socket lives at `/tmp/.X11-unix`; the other sandboxing controls (`NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `RestrictSUIDSGID`, `LockPersonality`) remain enabled.
+
+## First pairing over a reachable IP
+
+Linux no longer requires manually copying a 32-byte relation token. When Android/Windows is in its **Add device** pairing window, run:
+
+```sh
+floatclip-linux-cli pair-connect ~/.local/share/floatclip "My Android" 10.7.0.8 P2P
+```
+
+Both sides display the same short authentication string. Type `yes` on Linux only after visually confirming the other device shows the identical code. The new 32-byte relation token is exchanged inside an ephemeral P-256 ECDH + AES-GCM channel and then stored in the encrypted Linux peer registry. The remembered sync route is `DIRECT-P2P` on port `24582`; the one-time pairing service uses port `24583`.
+
+Linux can also accept one incoming pairing:
+
+```sh
+floatclip-linux-cli pair-listen ~/.local/share/floatclip "My Windows"
+```
+
+Set `FLOATCLIP_PAIR_LISTEN_ENDPOINT` to change the default `0.0.0.0:24583` bind and `FLOATCLIP_PAIR_PORT` when the remote pairing port is explicitly remapped. Pairing still requires human SAS confirmation; an IP address alone never grants trust.

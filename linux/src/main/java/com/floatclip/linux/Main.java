@@ -2,6 +2,7 @@ package com.floatclip.linux;
 
 import com.floatclip.share.*;
 import java.net.*;
+import java.io.*;
 import java.nio.file.*;
 import java.nio.channels.FileChannel;
 import java.util.concurrent.*;
@@ -20,6 +21,14 @@ public final class Main {
     private static InetSocketAddress listenAddress(String value)throws Exception {
         String[] hp=value.split(":",2);if(hp.length!=2)throw new IllegalArgumentException("Use literal-ip:port");InetAddress address=InetAddress.getByName(hp[0]);int port=Integer.parseInt(hp[1]);if(address.isMulticastAddress()||port<1024||port>65535)throw new IllegalArgumentException("Invalid listen endpoint");return new InetSocketAddress(address,port);
     }
+    private static boolean verifyPairCode(String code)throws Exception {
+        System.out.println("FloatClip pairing code: "+code);
+        System.out.print("Type yes only after the other device shows the same code: ");System.out.flush();
+        String answer;Console console=System.console();if(console!=null)answer=console.readLine();else answer=new BufferedReader(new InputStreamReader(System.in)).readLine();
+        return answer!=null&&answer.trim().equalsIgnoreCase("yes");
+    }
+    private static DirectEndpoint directEndpoint(String address,DirectEndpoint.Path path)throws Exception {return DirectEndpoint.parse(path.name().toLowerCase(java.util.Locale.ROOT)+"|"+address+"|24582");}
+    private static int pairPort(){String value=System.getenv("FLOATCLIP_PAIR_PORT");if(value==null||value.isBlank())return 24583;int port=Integer.parseInt(value);if(port<1024||port>65535)throw new IllegalArgumentException("Invalid pairing port");return port;}
     private interface EndpointSink { void remember(DirectEndpoint endpoint)throws Exception; }
     private static void runDaemon(PrivateState state,String name,byte[] token,boolean listen,DirectEndpoint fallback,EndpointProvider routes,EndpointSink sink)throws Exception {
         Path lockPath=state.root.resolve("daemon.lock");if(!Files.exists(lockPath,LinkOption.NOFOLLOW_LINKS))try{PrivateState.create(lockPath,new byte[0]);}catch(FileAlreadyExistsException ignored){}
@@ -50,6 +59,16 @@ public final class Main {
         if(args.length==1&&args[0].equals("x11-selftest")){X11SelfTest.run();return;}
         if(args.length==2&&args[0].equals("init")){
             PrivateState state=new PrivateState(Path.of(args[1]));System.out.println("Initialized private state; device ID: "+state.identity());return;
+        }
+        if((args.length==4||args.length==5)&&args[0].equals("pair-connect")){
+            PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);DirectEndpoint.Path path=args.length==5?DirectEndpoint.Path.valueOf(args[4].toUpperCase(java.util.Locale.ROOT)):DirectEndpoint.Path.P2P;DirectEndpoint endpoint=directEndpoint(args[3],path);String[] relation={null};
+            try(Socket socket=new Socket()){socket.setTcpNoDelay(true);socket.connect(new InetSocketAddress(endpoint.address,pairPort()),5000);socket.setSoTimeout(75000);byte[] token=DirectPairing.connect(socket.getInputStream(),socket.getOutputStream(),Main::verifyPairCode,value->relation[0]=registry.put(args[2],value,endpoint),()->{if(relation[0]!=null)try{registry.remove(relation[0]);}catch(Exception ignored){}});if(relation[0]==null)relation[0]=PeerRegistry.relation(token);}
+            System.out.println("paired relation="+relation[0]+" path="+endpoint.label()+" endpoint="+endpoint.socket());return;
+        }
+        if(args.length==3&&args[0].equals("pair-listen")){
+            PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);String bind=System.getenv().getOrDefault("FLOATCLIP_PAIR_LISTEN_ENDPOINT","0.0.0.0:"+pairPort());InetSocketAddress at=listenAddress(bind);String[] relation={null};DirectEndpoint[] endpoint={null};
+            try(ServerSocket server=new ServerSocket()){server.setReuseAddress(true);server.bind(at,4);System.out.println("waiting for one direct pairing on "+bind);try(Socket socket=server.accept()){socket.setTcpNoDelay(true);socket.setSoTimeout(75000);endpoint[0]=new DirectEndpoint(socket.getInetAddress(),24582,DirectEndpoint.Path.P2P);byte[] token=DirectPairing.accept(socket.getInputStream(),socket.getOutputStream(),Main::verifyPairCode,value->relation[0]=registry.put(args[2],value,endpoint[0]));if(relation[0]==null)relation[0]=PeerRegistry.relation(token);}}
+            System.out.println("paired relation="+relation[0]+" path="+endpoint[0].label()+" endpoint="+endpoint[0].socket());return;
         }
         if(args.length==4&&args[0].equals("peer-generate")){
             PrivateState state=new PrivateState(Path.of(args[1]));byte[] token=new byte[32];new SecureRandom().nextBytes(token);Path output=Path.of(args[3]).toAbsolutePath().normalize();PrivateState.create(output,token);String relation=new PeerRegistry(state).put(args[2],token,null);System.out.println("relation="+relation+" token_file="+output);return;
@@ -95,6 +114,6 @@ public final class Main {
         if(args.length==4&&(args[0].equals("listen")||args[0].equals("connect"))){
             PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint value=endpoint(args[3],DirectEndpoint.Path.MANUAL),saved=state.endpoint();if(saved!=null&&saved.address.equals(value.address)&&saved.port==value.port)value=new DirectEndpoint(value.address,value.port,saved.path);runDaemon(state,args[2],state.token(),args[0].equals("listen"),value,provider(state,value),state::endpoint);return;
         }
-        System.err.println("Usage: x11-selftest | init DIR | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
+        System.err.println("Usage: x11-selftest | init DIR | pair-connect DIR PEER_NAME IP [P2P|TAILSCALE|LAN|MANUAL] | pair-listen DIR PEER_NAME | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
     }
 }

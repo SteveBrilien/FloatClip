@@ -158,11 +158,10 @@ Verification on Orange Pi aarch64:
 
 Not yet claimed complete:
 
-- interactive Android/Windows/Linux pairing (prototype currently expects an explicitly provisioned trusted relation);
-- event-driven Linux clipboard capture and PNG clipboard backend;
-- Android/Windows connection managers consuming persisted direct endpoints;
-- true network RTT measurement (current diagnostic reports authenticated-handshake duration only);
-- relay fallback integration and real BondProxy endpoint feed.
+- interactive Android/Windows/Linux pairing still needs a user-facing pairing flow; current Linux provisioning is explicit/token-file based;
+- Android/Windows UI for manually or BondProxy-supplied endpoints still needs finishing;
+- host-X11 acceptance on the real LightDM session is still pending because current MCP host capability does not permit launching the new daemon inside that physical session;
+- relay fallback remains intentionally separate from direct transport and is not yet wired into the Linux daemon.
 
 ### 2026-11-30 Linux clipboard milestone
 
@@ -173,4 +172,13 @@ Not yet claimed complete:
 - `probe DIR IP:PORT` measures both authenticated handshake duration and an encrypted protocol PING/PONG RTT, without UDP discovery.
 - The user service launcher now discovers the current user's local X11 display/Xauthority when LightDM did not import them; it never uses `xhost +`.
 
-Remaining high-priority work: multi-peer credential registry/pairing, persistent pending-image retry across daemon restart, Android/Windows UI for manually/BondProxy supplied endpoints, and a real host-X11 acceptance run outside Bubblewrap.
+Remaining high-priority work: interactive pairing UX, Android/Windows endpoint UI, real host-X11 acceptance outside Bubblewrap, and optional relay fallback. Multi-peer registry, concurrent hub mode, restart-safe pending PNG retry, real encrypted PING/PONG RTT, and dynamic BondProxy/P2P endpoint feeds are now implemented.
+
+### 2026-11-30 concurrent hub milestone
+
+- Encrypted peer registry now supports up to **8 trusted relations**, legacy `peer.key` migration, per-peer endpoint metadata, CLI add/list/remove/set-endpoint/probe commands, and a systemd-selectable relation.
+- `FLOATCLIP_MODE=hub` is now the preferred Linux service mode. One Linux device identity/core can maintain multiple authenticated DirectTcp sessions concurrently.
+- Multi-peer regression covers **23 checks** for two simultaneous trusted peers, text + PNG fan-out, offline-recipient retry and per-peer ACK completion. Additional suites remain green: DirectTcp 12, endpoint provider 6, peer registry 10, hub lifecycle 4, Linux peer 39.
+- Hub accepts authenticated inbound peers and independently reconnects outbound peers with bounded backoff. Removing a relation disconnects/forgets that peer without disturbing other sessions.
+- `FLOATCLIP_ENDPOINT_DIR` supports per-relation BondProxy/E2E route feeds (`<relation>.endpoint`); single-peer `FLOATCLIP_ENDPOINT_FILE` remains supported. Endpoint data is routing only and never grants trust.
+- Linux package now includes a compact ARM64 `jlink` Java runtime, so installed service does not depend on a system JRE/JDK.

@@ -44,8 +44,22 @@ public final class LinuxPeerChecks {
                 ClipboardBackend.ImageData image=png(0xff336699);ca.image=image;ca.value=null;a.sample();await(()->cb.image!=null&&Arrays.equals(cb.image.png,image.png));yes(cb.imageWrites==1&&cb.textWrites==1);b.sample();Thread.sleep(120);yes(ca.imageWrites==0); // remote apply does not echo
                 ClipboardBackend.ImageData reply=png(0xff884422);cb.image=reply;cb.value=null;b.sample();await(()->ca.image!=null&&Arrays.equals(ca.image.png,reply.png));yes(ca.imageWrites==1);a.sample();
                 a.disconnect();await(()->!b.connected());ca.value=null;ca.image=png(0xff118855);a.sample();link(a,b,token,worker);await(()->cb.image!=null&&Arrays.equals(cb.image.png,ca.image.png));yes(cb.imageWrites==2); // latest offline image retries
-                a.disconnect();await(()->!b.connected());ca.image=null;ca.value="offline latest";a.sample();link(a,b,token,worker);await(()->Objects.equals(cb.value,"offline latest"));b.sample();yes(history(sb.root)==2);
-                byte[] encrypted=Files.readAllBytes(sa.root.resolve("sync.bin"));yes(!new String(encrypted,java.nio.charset.StandardCharsets.UTF_8).contains("offline latest"));yes(new PrivateState(sa.root).load()!=null);
+                a.disconnect();await(()->!b.connected());
+                ca.image=png(0xffaa2255);a.sample();yes(Files.exists(sa.root.resolve("image-pending.bin")));
+                a.close();
+                try(LinuxPeer restarted=new LinuxPeer(ca,sa,"Linux A")){
+                    restarted.sample();link(restarted,b,token,worker);await(()->cb.image!=null&&Arrays.equals(cb.image.png,ca.image.png));yes(!Files.exists(sa.root.resolve("image-pending.bin")));
+                    restarted.disconnect();await(()->!b.connected());
+                    // Startup never queues the current image as a new event. Changing it after
+                    // initialization does queue it; changing again while down cancels stale retry.
+                    ca.image=png(0xff335577);restarted.sample();yes(Files.exists(sa.root.resolve("image-pending.bin")));
+                }
+                ca.image=png(0xff557799);
+                try(LinuxPeer resumed=new LinuxPeer(ca,sa,"Linux A")){
+                    resumed.sample();yes(!Files.exists(sa.root.resolve("image-pending.bin")));
+                    ca.image=null;ca.value="offline latest";resumed.sample();link(resumed,b,token,worker);await(()->Objects.equals(cb.value,"offline latest"));b.sample();yes(history(sb.root)==2);
+                    byte[] encrypted=Files.readAllBytes(sa.root.resolve("sync.bin"));yes(!new String(encrypted,java.nio.charset.StandardCharsets.UTF_8).contains("offline latest"));yes(new PrivateState(sa.root).load()!=null);
+                }
             }
             yes(sa.identity().equals(aId)&&sb.identity().equals(bId));
         }finally{worker.shutdownNow();try(var walk=Files.walk(root)){for(Path p:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}}

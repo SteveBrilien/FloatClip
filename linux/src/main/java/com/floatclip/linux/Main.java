@@ -51,6 +51,16 @@ public final class Main {
         if(args.length==2&&args[0].equals("init")){
             PrivateState state=new PrivateState(Path.of(args[1]));System.out.println("Initialized private state; device ID: "+state.identity());return;
         }
+        if((args.length==4||args.length==5)&&args[0].equals("pair-connect")){
+            PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);DirectEndpoint.Path path=args.length==5?DirectEndpoint.Path.valueOf(args[4].toUpperCase(java.util.Locale.ROOT)):DirectEndpoint.Path.MANUAL;
+            DirectEndpoint pairing=endpoint(args[3],path);DirectEndpoint sync=new DirectEndpoint(pairing.address,24582,path);java.util.concurrent.atomic.AtomicReference<String> saved=new java.util.concurrent.atomic.AtomicReference<>();
+            try(Socket socket=new Socket()){socket.connect(pairing.socket(),5000);socket.setSoTimeout(120000);DirectPairing.connect(socket.getInputStream(),socket.getOutputStream(),ConsolePairing::confirm,token->saved.set(registry.put(args[2],token,sync)),()->{String key=saved.get();if(key!=null)try{registry.remove(key);}catch(Exception ignored){}});}
+            String relation=saved.get();if(relation==null)throw new java.io.IOException("Pairing did not persist");System.out.println("PAIRED relation="+relation+" name="+args[2]+" endpoint="+sync.label()+" "+sync.socket());return;
+        }
+        if((args.length==4||args.length==5)&&args[0].equals("pair-listen")){
+            PrivateState state=new PrivateState(Path.of(args[1]));PeerRegistry registry=new PeerRegistry(state);DirectEndpoint.Path path=args.length==5?DirectEndpoint.Path.valueOf(args[4].toUpperCase(java.util.Locale.ROOT)):DirectEndpoint.Path.MANUAL;InetSocketAddress bind=listenAddress(args[3]);
+            try(ServerSocket server=new ServerSocket()){server.setReuseAddress(true);server.bind(bind,4);server.setSoTimeout(90000);System.out.println("PAIRING_OPEN listen="+server.getLocalSocketAddress()+" timeout=90s");try(Socket socket=server.accept()){socket.setSoTimeout(120000);DirectEndpoint sync=new DirectEndpoint(socket.getInetAddress(),24582,path);java.util.concurrent.atomic.AtomicReference<String> saved=new java.util.concurrent.atomic.AtomicReference<>();DirectPairing.accept(socket.getInputStream(),socket.getOutputStream(),ConsolePairing::confirm,token->saved.set(registry.put(args[2],token,sync)));String relation=saved.get();if(relation==null)throw new java.io.IOException("Pairing did not persist");System.out.println("PAIRED relation="+relation+" name="+args[2]+" endpoint="+sync.label()+" "+sync.socket());}}return;
+        }
         if(args.length==4&&args[0].equals("peer-generate")){
             PrivateState state=new PrivateState(Path.of(args[1]));byte[] token=new byte[32];new SecureRandom().nextBytes(token);Path output=Path.of(args[3]).toAbsolutePath().normalize();PrivateState.create(output,token);String relation=new PeerRegistry(state).put(args[2],token,null);System.out.println("relation="+relation+" token_file="+output);return;
         }
@@ -95,6 +105,6 @@ public final class Main {
         if(args.length==4&&(args[0].equals("listen")||args[0].equals("connect"))){
             PrivateState state=new PrivateState(Path.of(args[1]));DirectEndpoint value=endpoint(args[3],DirectEndpoint.Path.MANUAL),saved=state.endpoint();if(saved!=null&&saved.address.equals(value.address)&&saved.port==value.port)value=new DirectEndpoint(value.address,value.port,saved.path);runDaemon(state,args[2],state.token(),args[0].equals("listen"),value,provider(state,value),state::endpoint);return;
         }
-        System.err.println("Usage: x11-selftest | init DIR | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
+        System.err.println("Usage: x11-selftest | init DIR | pair-connect DIR PEER_NAME IP:PAIR_PORT [PATH] | pair-listen DIR PEER_NAME BIND_IP:PAIR_PORT [PATH] | hub DIR LOCAL_NAME | peer-generate DIR NAME TOKEN_FILE | peer-add DIR NAME TOKEN_FILE | peer-list DIR | peer-remove DIR RELATION | peer-set-endpoint DIR RELATION IP:PORT LAN|P2P|TAILSCALE|MANUAL | probe-peer DIR RELATION | connect-peer DIR LOCAL_NAME RELATION | listen-peer DIR LOCAL_NAME RELATION IP:PORT | legacy: generate-peer-key/set-endpoint/diagnostics/probe/listen/connect");System.exit(2);
     }
 }

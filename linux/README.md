@@ -92,3 +92,19 @@ FLOATCLIP_ENDPOINT_DIR=/run/user/1000/floatclip/endpoints
 `linux/build.sh` creates both the small application JAR and a trimmed Java 17 `jlink` runtime (`java.base` + `java.desktop`). `install-user.sh` installs that runtime under `~/.local/lib/floatclip/runtime`, and the launcher prefers it, so the daemon does not depend on a system JDK/JRE or on the development checkout.
 
 The launcher discovers the current user's X11 socket and readable Xauthority when LightDM/systemd did not import `DISPLAY`/`XAUTHORITY`. It never runs `xhost +`. The systemd unit intentionally leaves `PrivateTmp` disabled because the real X11 socket lives at `/tmp/.X11-unix`; the other sandboxing controls (`NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `RestrictSUIDSGID`, `LockPersonality`) remain enabled.
+
+## Direct pairing over a reachable IP path
+
+For first trust over LAN/Tailscale/BondProxy, Linux can now pair without printing or manually copying the 32-byte relationship token. The pairing protocol uses ephemeral P-256 ECDH, an 8-byte human-compared short authentication string (SAS), and AES-GCM for the generated relationship token. A MITM that terminates separate ECDH sessions produces a different SAS; a pure relay cannot derive the ECDH secret/token.
+
+Pairing uses a separate temporary port (24583 is recommended); normal authenticated sync remains on 24582:
+
+```sh
+# Linux connects to a peer whose “Add device” window is open.
+floatclip-linux-cli pair-connect ~/.local/share/floatclip Android 10.7.0.8:24583 P2P
+
+# Or Linux opens a 90-second pairing listener.
+floatclip-linux-cli pair-listen ~/.local/share/floatclip Windows 0.0.0.0:24583 LAN
+```
+
+Both sides must display the same code and both users must confirm it. Persistence is transactional: if either side rejects or cannot save the credential, the other side does not retain a one-sided authorization.

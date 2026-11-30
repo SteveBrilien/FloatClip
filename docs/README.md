@@ -4,6 +4,7 @@
 
 | 用途 | 当前资料 |
 | --- | --- |
+| Linux ARM64 / Direct-Reachable 进展 | [Linux ARM64 状态](LINUX_ARM64_STATUS.md) |
 | 本轮修订与未验收项 | [本轮续接、PowerToys兼容与验收边界](TAKEOVER_2026-10-25.md) |
 | Windows 唯一设计规范 | [Design System](design/FLOATCLIP_WINDOWS_DESIGN_SYSTEM.md) |
 | 设计改动记录 | [设计变更](design/CHANGELOG.md) |
@@ -20,3 +21,9 @@
 - [2026-10-28 更新 build 标识与悬浮窗响应](FEEDBACK_2026-10-28.md)
 
 - [2026-10-28 Android build33 恢复与回归记录](RECOVERY_2026-10-28.md)
+
+## 跨端同步待办
+
+- [消息来源与多端去重](ISSUE_MULTI_DEVICE_ORIGIN_DEDUP.md)（GitHub #5）
+- [Android 后台剪贴板读取](ISSUE_ANDROID_BACKGROUND_CLIPBOARD.md)（GitHub #6）
+- [悬浮剪贴板排序与搜索](ISSUE_FLOATING_CLIPBOARD_SORT_SEARCH.md)（GitHub #7，低优先级）

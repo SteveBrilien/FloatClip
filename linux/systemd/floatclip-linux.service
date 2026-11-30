@@ -1,9 +1,8 @@
 [Unit]
 Description=FloatClip trusted direct clipboard peer
 Documentation=https://github.com/SteveBrilien/FloatClip
-After=graphical-session.target network-online.target
+After=network-online.target
 Wants=network-online.target
-PartOf=graphical-session.target
 
 [Service]
 Type=simple
@@ -31,4 +30,4 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=default.target

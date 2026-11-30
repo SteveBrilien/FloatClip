@@ -140,7 +140,7 @@ Linux ARM64 should be the third-platform validation that FloatClip's sync core i
 
 ## Implementation status — 2026-11-30
 
-Implemented on branch `codex/floatclip-linux-direct-20261130`:
+Implemented on branch `codex/floatclip-direct-integration-20261130`:
 
 - Protocol device identity accepts `linux` consistently in Java core, Android persistence validation and Windows persistence/protocol validation.
 - `DirectTcp` provides authenticated TCP over an explicitly supplied unicast endpoint. Discovery is not on the authentication path; possession of the existing trusted relation token is still required.
@@ -156,12 +156,29 @@ Verification on Orange Pi aarch64:
 - Existing Java core checks remain green: 122 share checks, 57 clipboard-sync checks, 16 transport-crypto checks, 5 discovery checks.
 - Existing C# interoperability remains green: Java persistent socket peer + C#↔Java loopback restart/ACK checks and 59 C# clipboard-sync checks.
 
-Not yet claimed complete:
+### 2026-11-30 interactive pairing + physical X11 acceptance
 
-- interactive Android/Windows/Linux pairing still needs a user-facing pairing flow; current Linux provisioning is explicit/token-file based;
-- Android/Windows UI for manually or BondProxy-supplied endpoints still needs finishing;
-- host-X11 acceptance on the real LightDM session is still pending because current MCP host capability does not permit launching the new daemon inside that physical session;
-- relay fallback remains intentionally separate from direct transport and is not yet wired into the Linux daemon.
+Implemented:
+
+- Linux `pair-connect` and `pair-listen` commands perform first pairing over reachable IP on TCP 24583.
+- Both ends verify the same short authentication string (SAS) before accepting the relation.
+- Pairing uses ephemeral P-256 ECDH + AES-GCM; the resulting relation token is saved in the encrypted Linux peer registry. A route never grants trust by itself.
+- Android now exposes a managed P2P/reachable-IP first-pair flow from the device page; it connects to the Linux/Windows pairing listener on 24583 and remembers the authenticated endpoint for sync on 24582.
+- Windows device panel has a P2P/reachable-IP entry and the matching C# pairing protocol implementation; latest Windows-host checkout/compile still needs a successful fetch of this integration branch.
+- Linux regression suite: **100 checks passed** (Direct TCP 12, direct pairing 6, endpoint provider 6, peer registry 10, hub lifecycle 4, Linux peer text/PNG 39, multi-peer fan-out 23).
+- `linux/build.sh` completed on Orange Pi aarch64 and produced a bundled ARM64 `jlink` runtime (`linux/build/runtime/bin/java`, ELF aarch64) plus `floatclip-linux.jar`.
+- Physical host X11 acceptance passed on the actual LightDM display `:0` using `/home/orangepi/.Xauthority`: text and PNG clipboard round-trips succeeded and the prior clipboard head was restored.
+- The built package was installed into the Orange Pi user's `~/.local` directories with systemd autostart intentionally disabled. The installed launcher passed X11 QA, and a transient user-systemd smoke test launched the installed hub, observed `127.0.0.1:24582` listening, and stopped it cleanly. No persistent service was enabled or left running.
+
+Still open / not yet claimed complete:
+
+- Complete a live first-pair + bidirectional text/PNG transfer between the real vivo Android 11 device, Windows desktop and Orange Pi Linux service.
+- Install/enable/start the user service on the target Orange Pi session and verify restart/reconnect behavior after reboot and network changes.
+- Verify LAN/Tailscale/BondProxy direct paths with Internet disconnected and confirm measured latency/RTT on real devices.
+- Finish latest-branch WPF build and Windows C#↔Java pairing interop on the Windows host (GitHub fetch has recently hit TLS errors).
+- Implement the cross-platform immutable origin/message identity and multi-hop duplicate suppression tracked in GitHub issue #5; this is a protocol-wide follow-up, not silently claimed by the current Linux hub.
+- Wayland clipboard backend remains future work; current desktop acceptance target is X11/XFCE.
+- Relay fallback remains intentionally separate from direct transport and is not yet wired into the Linux daemon.
 
 ### 2026-11-30 Linux clipboard milestone
 

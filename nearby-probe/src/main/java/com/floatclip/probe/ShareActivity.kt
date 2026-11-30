@@ -32,6 +32,7 @@ open class ShareActivity : Activity() {
     protected open fun openWebDevices(): Boolean = false
     protected open fun managedConnections(): Boolean = false
     protected open fun beginManagedPairing(): Boolean = false
+    protected open fun beginManagedDirectPairing(address:String): Boolean = false
     protected open fun stopManagedPairing(): Boolean = false
     protected open fun pauseManagedConnections(): Boolean = false
     protected open fun clearManagedTrust(): Boolean = false
@@ -389,6 +390,23 @@ open class ShareActivity : Activity() {
                     if(discovering) "90 秒配对窗口 · 蓝牙与局域网均可首配" else "已授权设备会通过蓝牙或局域网自动重连"
                 } else if(discovering) "90 秒发现窗口 · 保持手机前台" else "连接电脑时，保持手机前台"
                 addView(text(hint,12,p.muted).apply { gravity=Gravity.CENTER; setPadding(0,dp(10),0,0) })
+                if(managedConnections()) {
+                    divider(this)
+                    addView(text("P2P / 可达 IP",14,p.text,true).apply { setPadding(0,dp(10),0,0) })
+                    val directAddress=EditText(uiContext).apply {
+                        this.hint="10.7.0.8";setHintTextColor(p.muted);setTextColor(p.text);textSize=14f;isSingleLine=true
+                        inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+                        setText(prefs.getString("managed_direct_address","").orEmpty());setPadding(dp(12),0,dp(12),0)
+                        background=shape(p.bg,12,true);contentDescription="P2P 可达 IP 地址"
+                    }
+                    addView(directAddress,LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(10) })
+                    button("连接并核对识别码",false) {
+                        val value=directAddress.text?.toString().orEmpty().trim()
+                        if(value.isBlank())note("请输入可达设备的 IP 地址")
+                        else {prefs.edit().putString("managed_direct_address",value).apply();if(!beginManagedDirectPairing(value))note("暂时无法开始 P2P 配对")}
+                    }
+                    addView(text("适用于 BondProxy、Tailscale 或其他已形成 IP 可达性的网络。首次配对使用 24583，授权后同步使用 24582。",12,p.muted).apply { setPadding(0,dp(8),0,0) })
+                }
             }
         }
         card {

@@ -14,3 +14,4 @@ trap 'rm -rf "$work"' EXIT
 "$java" -cp "$work" com.floatclip.linux.LinuxHubChecks
 "$java" -cp "$work" com.floatclip.linux.LinuxPeerChecks
 "$java" -cp "$work" com.floatclip.linux.MultiPeerChecks
+"$(dirname "$0")/test-service-config.sh"

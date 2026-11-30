@@ -33,6 +33,7 @@ import com.floatclip.probe.DirectPairHost
 import com.floatclip.probe.LanSyncHost
 import com.floatclip.share.ClipboardSync
 import com.floatclip.share.DirectEndpoint
+import com.floatclip.share.DirectPairing
 import com.floatclip.share.ClipboardImageTransfer
 import com.floatclip.app.clipboard.ClipboardImageSyncEncoding
 import com.floatclip.share.ShareSession
@@ -40,6 +41,8 @@ import com.floatclip.share.ShareWire
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.NetworkInterface
 import java.security.MessageDigest
 import java.util.Collections
@@ -109,6 +112,8 @@ class ClipboardSyncService: Service() {
     private val directConnecting=ConcurrentHashMap.newKeySet<String>()
     private val directFailures=ConcurrentHashMap<String,Int>()
     private val directRetryAt=ConcurrentHashMap<String,Long>()
+    private val directPairClientBusy=AtomicBoolean()
+    @Volatile private var directPairSocket:Socket?=null
     private val trustListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ -> if(!closing)actor.execute {
         if(::engine.isInitialized) { for(key in engine.peerKeys())if(!authorized(key)){links.remove(key)?.close();engine.forget(key);dropImagePeer(key)} };refreshDirectHost();refreshDirectClients();refreshUi()
     }}
@@ -124,6 +129,7 @@ class ClipboardSyncService: Service() {
         pairRequest?.accept(false);pairRequest=null
         bluetoothPairing?.close();bluetoothPairing=null
         directPairing?.close();directPairing=null
+        runCatching{directPairSocket?.close()};directPairSocket=null
         if(closing)return
         actor.execute {
             setStatus(if(links.isEmpty()) "配对窗口已关闭 · 等待已授权设备" else "配对窗口已关闭 · 已授权设备保持连接")
@@ -530,6 +536,7 @@ class ClipboardSyncService: Service() {
         paused=true;pairingUntil=0;pairRequest?.accept(false);pairRequest=null
         bluetoothPairing?.close();bluetoothPairing=null
         directPairing?.close();directPairing=null
+        runCatching{directPairSocket?.close()};directPairSocket=null
         for((key,link) in links){FileRuntime.get(this).disconnected(key,link.session);link.close()};links.clear()
         actor.execute{for(host in hosts.values)host.close();hosts.clear();directHost?.close();directHost=null;directPairing?.close();directPairing=null;bluetooth?.close();bluetooth=null;if(::engine.isInitialized)runCatching{engine.configure(false,prefs.sending(),prefs.receiving(),prefs.applying())}}
         setStatus("共享已暂停")
@@ -601,6 +608,45 @@ class ClipboardSyncService: Service() {
         if(host.start())bluetoothPairing=host else host.close()
     }
 
+    private fun persistDirectCredential(token:ByteArray,endpoint:DirectEndpoint):String {
+        val key=TrustedPeerStore.hash(token);var trustSaved=false
+        try {
+            credentials.putVerified(key,token);credentials.rememberDirect(key,endpoint)
+            if(!trust.edit().putBoolean("peer-"+key,true).commit())throw java.io.IOException("Cannot persist authorization")
+            trustSaved=true;return key
+        } catch(e:Exception) {
+            if(trustSaved)trust.edit().remove("peer-"+key).commit() else trust.edit().remove("peer-"+key).commit()
+            runCatching{credentials.remove(key)};throw e
+        }
+    }
+
+    fun pairDirect(address:String) {
+        if(closing||paused||!prefs.enabled())throw java.io.IOException("共享服务未运行")
+        val endpoint=runCatching{DirectEndpoint.parse("p2p|"+address.trim()+"|24582")}.getOrElse{throw java.io.IOException("请输入可达设备的 IP 地址",it)}
+        if(!directPairClientBusy.compareAndSet(false,true))throw java.io.IOException("已有 P2P 配对正在进行")
+        prefs.saveConnectionsPaused(false);val until=System.currentTimeMillis()+90000;pairingUntil=until
+        actor.execute{refreshBluetoothPairing();refreshDirectPairing();setStatus("正在通过可达 IP 建立首次 P2P 配对");refreshUi()}
+        try {
+            directDialer.execute {
+                var relation:String?=null
+                try {
+                    Socket().use { socket ->
+                        directPairSocket=socket;socket.tcpNoDelay=true;socket.connect(InetSocketAddress(endpoint.address,DirectPairHost.PORT),5000);socket.soTimeout=75000
+                        DirectPairing.connect(socket.getInputStream(),socket.getOutputStream(),{code->
+                            if(!pairingOpen()||!SyncRuntime.hasObserver())false else {
+                                val answer=java.util.concurrent.CompletableFuture<Boolean>();main.post{if(pairingOpen())SyncRuntime.verify(code,java.util.function.Consumer<Boolean>{accepted->answer.complete(accepted)}) else answer.complete(false)}
+                                runCatching{answer.get(60,TimeUnit.SECONDS)&&pairingOpen()}.getOrDefault(false)
+                            }
+                        },{token->relation=persistDirectCredential(token,endpoint)},{relation?.let{key->trust.edit().remove("peer-"+key).commit();runCatching{credentials.remove(key)}}})
+                    }
+                    actor.execute{setStatus("P2P 设备已授权 · 正在建立加密同步");directFailures.remove(relation);directRetryAt.remove(relation);refreshDirectClients();refreshUi()}
+                } catch(e:Exception) {
+                    if(!closing)actor.execute{setStatus(if(e is java.net.SocketTimeoutException)"P2P 配对超时" else "P2P 配对未完成 · 请检查可达 IP 和识别码");refreshUi()}
+                } finally {directPairSocket=null;directPairClientBusy.set(false)}
+            }
+        } catch(e:java.util.concurrent.RejectedExecutionException) {directPairClientBusy.set(false);throw java.io.IOException("P2P 配对线程不可用",e)}
+    }
+
     private fun refreshDirectPairing(){
         if(closing||paused||!prefs.enabled()||prefs.connectionsPaused()||!pairingOpen()||!SyncRuntime.hasObserver()){
             directPairing?.close();directPairing=null;return
@@ -614,17 +660,8 @@ class ClipboardSyncService: Service() {
                 pairRequest?.accept(false);pairRequest=answer;SyncRuntime.verify(code,answer)
             }}
             override fun paired(token:ByteArray,remoteAddress:String){
-                val key=TrustedPeerStore.hash(token);var trustSaved=false
-                try{
-                    credentials.putVerified(key,token)
-                    if(!trust.edit().putBoolean("peer-"+key,true).commit())throw java.io.IOException("Cannot persist authorization")
-                    trustSaved=true
-                }catch(e:Exception){
-                    if(trustSaved)trust.edit().remove("peer-"+key).commit()
-                    runCatching{credentials.remove(key)}
-                    throw e
-                }
-                actor.execute{setStatus("直连设备已授权 · 正在建立加密同步");refreshDirectHost();refreshUi()}
+                val endpoint=DirectEndpoint.parse("p2p|"+remoteAddress+"|24582");persistDirectCredential(token,endpoint)
+                actor.execute{setStatus("直连设备已授权 · 正在建立加密同步");refreshDirectHost();refreshDirectClients();refreshUi()}
             }
             override fun stopped(message:String){if(!closing)actor.execute{
                 if(directPairing===host)directPairing=null
@@ -801,6 +838,7 @@ class ClipboardSyncService: Service() {
         if(registered){unregisterReceiver(hotspotReceiver);unregisterReceiver(bluetoothReceiver);runCatching{networkManager.unregisterNetworkCallback(networkCallback)}}
         bluetoothPairing?.close();bluetoothPairing=null
         directPairing?.close();directPairing=null
+        runCatching{directPairSocket?.close()};directPairSocket=null
         bluetooth?.close();bluetooth=null
         directHost?.close();directHost=null
         directDialer.shutdownNow()

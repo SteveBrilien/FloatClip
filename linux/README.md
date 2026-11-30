@@ -24,7 +24,7 @@ floatclip-linux-cli probe ~/.local/share/floatclip 10.0.0.8:24582
 
 `generate-peer-key` is for isolated prototype testing. For a real Android/Windows/Linux relationship the same trusted relation must be established by the future pairing flow; do not transmit `peer.key` over an unauthenticated channel.
 
-The service is enabled for the graphical user session with `Restart=on-failure`; it is not started by the installer because an endpoint and valid peer credential must exist first. The launcher auto-discovers only the current user's local X11 socket and readable Xauthority file when LightDM/systemd did not import them. It does not use `xhost +` or weaken X server access.
+The user service is enabled under `default.target` so it also works on XFCE sessions that do not activate `graphical-session.target`. The launcher discovers the current X11 socket and Xauthority; if the desktop is not ready yet, systemd retries on failure. The installer enables but does not start the service immediately; provision a trusted peer first. The launcher auto-discovers only the current user's local X11 socket and readable Xauthority file when LightDM/systemd did not import them. It does not use `xhost +` or weaken X server access.
 
 X11 clipboard access is abstracted behind `ClipboardBackend`. The current backend supports **text and PNG images** and keeps a 100 ms fallback sampler so same-flavor clipboard changes are not missed. PNG transfers reuse the same bounded `floatclip-clip-v1` authenticated file channel as Android/Windows (8 MiB, validated dimensions/hash). Pre-existing text or images are never published on daemon startup.
 

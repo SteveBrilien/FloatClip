@@ -44,6 +44,10 @@ class DeviceActivity : ShareActivity(),SyncRuntime.Observer {
             name to state
         }
     }
+    override fun beginManagedDirectPairing(address:String): Boolean {
+        if(!SyncPreferences(this).enabled()){android.widget.Toast.makeText(this,"请先开启剪贴板共享",android.widget.Toast.LENGTH_SHORT).show();return true}
+        return runCatching{SyncRuntime.pairDirect(this,address);true}.getOrElse{android.widget.Toast.makeText(this,it.message?:"无法开始 P2P 配对",android.widget.Toast.LENGTH_SHORT).show();true}
+    }
     override fun beginManagedPairing(): Boolean {
         if(!SyncPreferences(this).enabled()) {
             managedState(null,"共享已关闭，请先在剪贴板设置中开启",false)

@@ -54,6 +54,11 @@ object SyncRuntime {
         prefs.saveConnectionsPaused(false);current()?.resumeConnections()
         context.startForegroundService(Intent(context,ClipboardSyncService::class.java).setAction(ClipboardSyncService.PAIR))
     }
+    fun pairDirect(context:Context,address:String){
+        val prefs=SyncPreferences(context);check(prefs.enabled()){ "请先开启剪贴板共享" };prefs.saveConnectionsPaused(false)
+        val action={ current()?.pairDirect(address) ?: throw IllegalStateException("共享服务正在启动，请稍后重试") }
+        if(current()!=null)action() else {refresh(context);main.postDelayed({runCatching{action()}},250)}
+    }
     fun refresh(context: Context) {
         val intent=Intent(context,ClipboardSyncService::class.java)
         if(SyncPreferences(context).enabled())context.startForegroundService(intent)

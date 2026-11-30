@@ -141,6 +141,15 @@ public sealed class PairStore
         }
         Changed?.Invoke();
     }
+    public void ClearDirectEndpoint(string key)
+    {
+        key=key.ToLowerInvariant();lock(gate)
+        {
+            if(corrupt||!peers.ContainsKey(key))throw new IOException("设备授权不存在");var current=peers[key];
+            if(DirectOf(current)==null&&current.DirectHandshakeMs==null)return;var next=peers.ToDictionary(p=>p.Key,p=>p.Value.Copy());var row=next[key];row.DirectAddress=null;row.DirectPort=null;row.DirectPath=null;row.DirectHandshakeMs=null;Save(next);
+        }
+        Changed?.Invoke();
+    }
     public TrustedPeer? Describe(string key)
     {
         lock(gate)
@@ -171,6 +180,17 @@ public sealed class PairStore
             Save(next);
         }
         Changed?.Invoke();
+    }
+    public string PutDirect(byte[] token,DirectEndpoint endpoint)
+    {
+        if(!supported)throw new IOException("需要用户范围的加密存储");if(token.Length!=32)throw new IOException("直连授权凭据无效");string key=KeyOf(token);
+        lock(gate)
+        {
+            if(corrupt)throw new IOException("授权文件损坏，请保留数据并明确重置授权后再配对");var next=peers.ToDictionary(p=>p.Key,p=>p.Value.Copy());
+            if(!next.TryGetValue(key,out var row)){if(next.Count>=8)throw new IOException("最多记住 8 台设备");row=new Entry{Token=Convert.ToBase64String(token)};next[key]=row;}
+            row.DirectAddress=endpoint.Address.ToString();row.DirectPort=endpoint.Port;row.DirectPath=endpoint.Path.ToString();row.DirectHandshakeMs=null;Save(next);
+        }
+        Changed?.Invoke();return key;
     }
     public string PutBluetooth(byte[] token,ulong address)
     {

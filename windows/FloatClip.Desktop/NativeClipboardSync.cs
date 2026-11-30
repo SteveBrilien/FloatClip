@@ -42,7 +42,7 @@ public sealed class NativeClipboardSync: IDisposable
         public ImagePending? Pending{get;set;}
     }
     readonly ClipboardVault vault;
-    readonly string root,cache;
+    readonly string root,cache,directEndpointDirectory;
     readonly Action<SyncEntry,long> apply;
     readonly ClipboardSyncEngine engine;
     readonly PairStore pairs;
@@ -85,6 +85,18 @@ public sealed class NativeClipboardSync: IDisposable
         if(!IPAddress.TryParse(address,out var ip)||!Enum.TryParse<DirectPath>(path,true,out var directPath))throw new IOException("直连地址无效");
         pairs.RememberDirectEndpoint(relationKey,new DirectEndpoint(ip,port,directPath));blocked.TryRemove(relationKey,out _);Signal();
     }
+    public string? DirectEndpointValue(string relationKey)=>pairs.GetDirectEndpoint(relationKey)?.Encode();
+    public void SetDirectEndpointValue(string relationKey,string? value)
+    {
+        if(pairs.GetByKey(relationKey).Length!=32)throw new IOException("设备授权不存在");
+        if(string.IsNullOrWhiteSpace(value)){pairs.ClearDirectEndpoint(relationKey);Signal();return;}
+        var endpoint=DirectEndpoint.Parse(value);pairs.RememberDirectEndpoint(relationKey,endpoint);blocked.TryRemove(relationKey,out _);Signal();
+    }
+    DirectEndpoint? EffectiveDirectEndpoint(string key)
+    {
+        var fallback=pairs.GetDirectEndpoint(key);
+        try{return DirectEndpointFeed.Resolve(key,fallback,directEndpointDirectory);}catch(IOException){return fallback;}
+    }
     public PairStore Pairing=>pairs;
     public DesktopTransfers Transfers{get;}
     public FileCatalog Files{get;}
@@ -95,6 +107,7 @@ public sealed class NativeClipboardSync: IDisposable
     {
         this.vault=vault;this.apply=apply;
         root=isolatedRoot??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FloatClip","Host");cache=Path.Combine(root,"SyncCache");Directory.CreateDirectory(cache);
+        directEndpointDirectory=Environment.GetEnvironmentVariable("FLOATCLIP_ENDPOINT_DIR")?.Trim() is string configured&&configured.Length>0?configured:Path.Combine(root,"DirectEndpoints");Directory.CreateDirectory(directEndpointDirectory);
         string pairedRoot=isolatedRoot==null?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FloatClip","Share"):Path.Combine(isolatedRoot,"Share");
         pairs=new PairStore(pairedRoot);
         if(File.Exists(Path.Combine(root,"sync-options.json"))&&new FileInfo(Path.Combine(root,"sync-options.json")).Length>16384)throw new IOException("共享设置过大");
@@ -488,6 +501,15 @@ public sealed class NativeClipboardSync: IDisposable
         finally{if(!Automatic)StopBluetooth();}
     }
 
+    public async Task PairDirectAsync(string address,Func<string,bool> verify,CancellationToken cancellation)
+    {
+        if(!enabled)throw new IOException("请先开启剪贴板共享");if(!IPAddress.TryParse(address.Trim(),out var ip))throw new IOException("请输入可达设备的 IP 地址");
+        var endpoint=new DirectEndpoint(ip,DirectListenerPort,DirectPath.P2P);string? relation=null;
+        await DirectPairingTransport.PairAsync(ip,24583,verify,token=>{relation=pairs.PutDirect(token,endpoint);},()=>{if(relation!=null)pairs.RemoveKey(relation);},cancellation);
+        if(relation==null)throw new IOException("直连授权未保存");blocked.TryRemove(relation,out _);SetStatus("直连设备已授权 · 正在建立 P2P 加密同步");
+        if(Automatic)await ConnectDirect(relation,endpoint,cancellation);else Signal();
+    }
+
     public async Task PairAsync(NearbyDevice device,Func<string,bool> verify,CancellationToken cancellation)
     {
         if(!enabled)throw new IOException("请先开启剪贴板共享");
@@ -630,7 +652,7 @@ public sealed class NativeClipboardSync: IDisposable
                 {
                     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,OperationToken);
                     var snapshot=engine.Snapshot();
-                    var directTargets=pairs.Keys().Select(key=>(Key:key,Endpoint:pairs.GetDirectEndpoint(key)))
+                    var directTargets=pairs.Keys().Select(key=>(Key:key,Endpoint:EffectiveDirectEndpoint(key)))
                         .Where(row=>row.Endpoint!=null&&!blocked.ContainsKey(row.Key)&&(!links.TryGetValue(row.Key,out var current)||current.Priority<4)&&(!snapshot.Peers.TryGetValue(row.Key,out var peer)||peer.Enabled)).ToArray();
                     bool found=directTargets.Length>0&&(await Task.WhenAll(directTargets.Select(async row=>
                     {
@@ -680,7 +702,7 @@ public sealed class NativeClipboardSync: IDisposable
                     foreach(string key in links.Keys){engine.Retry(key,now);TrySendImage(key);}
                     string[] imagePeers;lock(imageGate){var p=imageState.Pending;imagePeers=p==null||now-p.QueuedAt>SyncProtocol.RetryTtl?Array.Empty<string>():p.Peers.ToArray();}
                     var pending=engine.PendingPeers(now).Concat(imagePeers).Where(key=>!links.ContainsKey(key)).Distinct().ToArray();
-                    if(Automatic&&pending.Length>0){EnsureBluetooth();bluetooth?.Nudge(pending);if(pending.Any(key=>pairs.GetDirectEndpoint(key)!=null))Signal();}
+                    if(Automatic&&pending.Length>0){EnsureBluetooth();bluetooth?.Nudge(pending);if(pending.Any(key=>EffectiveDirectEndpoint(key)!=null))Signal();}
                 }
                 catch{SetStatus("共享状态未保存，请检查本机存储");}
             }

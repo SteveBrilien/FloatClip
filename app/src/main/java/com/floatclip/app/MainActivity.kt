@@ -58,6 +58,8 @@ import android.content.IntentFilter
 import com.floatclip.app.sync.SyncPreferences
 import com.floatclip.app.sync.SyncRuntime
 import com.floatclip.app.sync.ClipboardSyncService
+import com.floatclip.app.sync.TrustedPeerStore
+import com.floatclip.share.DirectEndpoint
 import com.floatclip.app.ui.ClientUpdateInstaller
 import com.floatclip.app.ui.FluentSwitch
 import com.floatclip.app.ui.FloatDialog
@@ -1022,16 +1024,64 @@ open class MainActivity : Activity() {
             val enabled=active.isEmpty()||active.all{it.enabled}
             val status=when { active.isEmpty()->"已授权 · 未连接";active.any{it.enabled}->"共享中";else->"已暂停" }
             val hint=if(group.size>1)"蓝牙/局域网已合并 · ${group.size} 个连接凭据" else ""
-            spacer(12);addCard(card().apply {addView(settingRow(name,hint,status) {
-                if(active.isNotEmpty()) {
-                    val next=!enabled
-                    active.forEach{SyncRuntime.current()?.peerEnabled(it.key,next)}
-                } else SyncRuntime.refresh(this@MainActivity)
-                window.decorView.postDelayed({render()},180)
-            })})
+            val routePeer=group.firstOrNull{it.directEndpoint!=null}?:group.first()
+            val route=routePeer.directEndpoint
+            val routeStatus=route?.let{directPathLabel(it)+" · "+it.address.hostAddress+":"+it.port}?:"未设置"
+            spacer(12);addCard(card().apply {
+                addView(settingRow(name,hint,status) {
+                    if(active.isNotEmpty()) {
+                        val next=!enabled
+                        active.forEach{SyncRuntime.current()?.peerEnabled(it.key,next)}
+                    } else SyncRuntime.refresh(this@MainActivity)
+                    window.decorView.postDelayed({render()},180)
+                })
+                addView(divider())
+                addView(settingRow("直连路径","BondProxy / Tailscale / 可达 IP",routeStatus,R.drawable.ic_device_computer) {
+                    showDirectEndpointDialog(routePeer)
+                })
+            })
         }
         spacer(12)
         addCard(card().apply {addView(textView(SyncRuntime.current()?.status?:"共享关闭时保留配对授权",14f,false,colors.secondaryText));addView(textView(if(SyncRuntime.current()?.backgroundCaptureConnected==true)"ADB 后台采集已连接；离开 App 后的新复制也可同步。" else if(prefs.backgroundCapture())"后台采集增强等待 ADB 激活；手机重启后需要重新激活。" else "普通模式在打开 App 或悬浮剪贴板时读取；可选择 ADB 增强后台采集。",13f,false,colors.secondaryText))})
+    }
+
+    private fun directPathLabel(endpoint:DirectEndpoint)=when(endpoint.path){
+        DirectEndpoint.Path.P2P->"P2P 直连"
+        DirectEndpoint.Path.TAILSCALE->"Tailscale 直连"
+        DirectEndpoint.Path.LAN->"IP 直连"
+        DirectEndpoint.Path.MANUAL->"手动地址"
+    }
+
+    private fun showDirectEndpointDialog(peer:TrustedPeerStore.Peer) {
+        val input=EditText(this).apply {
+            isSingleLine=true
+            textSize=14f
+            hint="p2p|10.7.0.8|24582"
+            setText(peer.directEndpoint?.encode().orEmpty())
+            setTextColor(colors.primaryText);setHintTextColor(colors.secondaryText)
+            background=roundedBackground(colors.fieldBackground,12f)
+            setPadding(dp(12),0,dp(12),0)
+            filters=arrayOf(InputFilter.LengthFilter(160))
+        }
+        fun applyRoute(endpoint:DirectEndpoint?) {
+            runCatching {
+                val store=TrustedPeerStore(this)
+                if(endpoint==null)store.clearDirect(peer.key) else store.rememberDirect(peer.key,endpoint)
+                SyncRuntime.current()?.setDirectEndpoint(peer.key,endpoint)
+                SyncRuntime.refresh(this)
+            }.onFailure{Toast.makeText(this,"直连地址未保存：${it.message?:"格式无效"}",Toast.LENGTH_SHORT).show()}
+            window.decorView.postDelayed({render()},220)
+        }
+        FloatDialog.show(this,"直连路径",
+            "地址只用于寻找已授权设备，不参与身份认证。支持 p2p、tailscale、lan、manual，例如 p2p|10.7.0.8|24582。",
+            custom=input,negative=if(peer.directEndpoint!=null)"清除" else "取消",positive="保存",
+            onNegative=if(peer.directEndpoint!=null){{applyRoute(null)}}else null,
+            onPositive={
+                val endpoint=runCatching{DirectEndpoint.parse(input.text?.toString().orEmpty().trim())}.getOrElse{
+                    input.error="格式：p2p|10.7.0.8|24582";return@show false
+                }
+                applyRoute(endpoint);true
+            })
     }
 
     private fun renderAppearanceSettings() {

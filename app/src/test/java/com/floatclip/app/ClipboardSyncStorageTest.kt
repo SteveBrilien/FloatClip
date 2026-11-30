@@ -11,6 +11,7 @@ import com.floatclip.app.sync.TrustedPeerStore
 import com.floatclip.app.prefs.UpdatePreferences
 import com.floatclip.share.ShareWire
 import com.floatclip.share.ClipboardSync
+import com.floatclip.share.DirectEndpoint
 import com.floatclip.probe.FloatClipAccent
 import org.junit.Assert.*
 import org.junit.Test
@@ -64,6 +65,9 @@ class ClipboardSyncStorageTest {
         store.rememberDevice(key,remote);val remembered=TrustedPeerStore(context,codec).get(key)!!
         assertEquals(remote.id,remembered.deviceId);assertEquals("电脑",remembered.name);assertEquals("windows",remembered.platform)
         store.rememberBluetooth(key,"aa:bb:cc:dd:ee:ff");assertEquals("AA:BB:CC:DD:EE:FF",TrustedPeerStore(context,codec).get(key)!!.bluetoothAddress)
+        val endpoint=DirectEndpoint.parse("p2p|10.7.0.8|24582");store.rememberDirect(key,endpoint,12)
+        val direct=TrustedPeerStore(context,codec).get(key)!!;assertEquals(endpoint.encode(),direct.directEndpoint!!.encode());assertEquals(12L,direct.directHandshakeMs)
+        store.clearDirect(key);assertNull(TrustedPeerStore(context,codec).get(key)!!.directEndpoint)
         assertThrows(IllegalArgumentException::class.java){store.putVerified("a".repeat(64),token)}
         val changed=ClipboardSync.Device(UUID.randomUUID(),"另一台电脑","windows")
         assertThrows(java.io.IOException::class.java){store.rememberDevice(key,changed)}

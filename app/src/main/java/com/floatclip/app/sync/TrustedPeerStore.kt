@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import com.floatclip.app.security.LocalVaultCrypto
 import com.floatclip.app.security.VaultCipher
 import com.floatclip.share.ClipboardSync
+import com.floatclip.share.DirectEndpoint
 import com.floatclip.share.ShareWire
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -32,6 +33,8 @@ class TrustedPeerStore(
         val name: String? = null,
         val platform: String? = null,
         val bluetoothAddress: String? = null,
+        val directEndpoint: DirectEndpoint? = null,
+        val directHandshakeMs: Long? = null,
     )
 
     private val file = AtomicFile(File(context.filesDir, "trusted_peers.v1.bin"))
@@ -58,7 +61,7 @@ class TrustedPeerStore(
         if (normalized !in current && current.size >= MAX_PEERS) throw IOException("Too many trusted devices")
         val previous = current[normalized]
         if (previous != null && previous.token.contentEquals(token)) return
-        current[normalized] = Peer(normalized, token.copyOf(), previous?.deviceId, previous?.name, previous?.platform, previous?.bluetoothAddress)
+        current[normalized] = Peer(normalized, token.copyOf(), previous?.deviceId, previous?.name, previous?.platform, previous?.bluetoothAddress, previous?.directEndpoint, previous?.directHandshakeMs)
         save(current)
     }
 
@@ -88,6 +91,25 @@ class TrustedPeerStore(
         if(previous.bluetoothAddress==value)return
         current[normalized]=previous.copy(bluetoothAddress=value)
         save(current)
+    }
+
+
+    @Synchronized
+    fun rememberDirect(key:String,endpoint:DirectEndpoint,handshakeMs:Long?=null) {
+        val normalized=key.lowercase()
+        require(handshakeMs==null||handshakeMs in 0..30000) { "Invalid direct diagnostic" }
+        val current=load().toMutableMap()
+        val previous=current[normalized] ?: throw IOException("Trusted credential missing")
+        if(previous.directEndpoint?.encode()==endpoint.encode()&&previous.directHandshakeMs==handshakeMs)return
+        current[normalized]=previous.copy(directEndpoint=endpoint,directHandshakeMs=handshakeMs)
+        save(current)
+    }
+
+    @Synchronized
+    fun clearDirect(key:String) {
+        val normalized=key.lowercase();val current=load().toMutableMap();val previous=current[normalized]?:return
+        if(previous.directEndpoint==null&&previous.directHandshakeMs==null)return
+        current[normalized]=previous.copy(directEndpoint=null,directHandshakeMs=null);save(current)
     }
 
     @Synchronized
@@ -138,7 +160,12 @@ class TrustedPeerStore(
             val withBluetooth=if(version>=2&&input.readBoolean()){
                 val address=input.readUTF().uppercase();if(!BLUETOOTH.matches(address))throw IOException("Invalid Bluetooth address");peer.copy(bluetoothAddress=address)
             }else peer
-            result[key] = withBluetooth
+            val withDirect=if(version>=3&&input.readBoolean()){
+                val endpoint=runCatching{DirectEndpoint.parse(input.readUTF())}.getOrElse{throw IOException("Invalid direct endpoint",it)}
+                val handshake=input.readLong().let{if(it<0)null else it.also{v->if(v>30000)throw IOException("Invalid direct diagnostic")}}
+                withBluetooth.copy(directEndpoint=endpoint,directHandshakeMs=handshake)
+            }else withBluetooth
+            result[key] = withDirect
         }
         if (input.available() != 0) throw IOException("Trailing trusted peer bytes")
         return result
@@ -164,6 +191,8 @@ class TrustedPeerStore(
                     }
                     out.writeBoolean(peer.bluetoothAddress!=null)
                     if(peer.bluetoothAddress!=null){require(BLUETOOTH.matches(peer.bluetoothAddress));out.writeUTF(peer.bluetoothAddress)}
+                    out.writeBoolean(peer.directEndpoint!=null)
+                    if(peer.directEndpoint!=null){out.writeUTF(peer.directEndpoint.encode());out.writeLong(peer.directHandshakeMs ?: -1L)}
                 }
             }
             bytes.toByteArray()
@@ -180,7 +209,7 @@ class TrustedPeerStore(
 
     companion object {
         private const val MAGIC = 0x46545031 // FTP1
-        private const val VERSION = 2
+        private const val VERSION = 3
         private const val MAX_PEERS = 8
         private val ZERO = UUID(0, 0)
         private val BLUETOOTH=Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")

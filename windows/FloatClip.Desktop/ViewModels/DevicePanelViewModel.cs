@@ -27,7 +27,7 @@ public sealed class DevicePeerViewModel:ObservableObject
 public sealed class DevicePanelViewModel:ObservableObject,IDisposable
 {
     readonly IClipboardDeviceService service;readonly Action<Action> dispatch;readonly Func<string,string,bool> confirm;readonly CancellationTokenSource lifetime=new();
-    CancellationTokenSource? operation;bool enabled,send,receive,apply,automatic,images,updating,busy,corrupt,closed;int connectionMode,queued;string status="",pairingStatus="";
+    CancellationTokenSource? operation;bool enabled,send,receive,apply,automatic,images,updating,busy,corrupt,closed;int connectionMode,queued;string status="",pairingStatus="",directAddress="";
     LanNetwork? selectedNetwork;
     public ObservableCollection<DevicePeerViewModel> Peers{get;}=new();
     public ObservableCollection<LanNetwork> Networks{get;}=new();
@@ -43,16 +43,19 @@ public sealed class DevicePanelViewModel:ObservableObject,IDisposable
     public bool Corrupt{get=>corrupt;private set=>SetProperty(ref corrupt,value);}
     public string Status{get=>status;private set=>SetProperty(ref status,value);}
     public string PairingStatus{get=>pairingStatus;private set=>SetProperty(ref pairingStatus,value);}
-    public string[] ConnectionModes{get;}={"选择连接方式","蓝牙","局域网 / Wi-Fi"};
-    public int ConnectionMode{get=>connectionMode;set{if(SetProperty(ref connectionMode,value)){OnPropertyChanged(nameof(IsBluetooth));OnPropertyChanged(nameof(IsLan));if(IsLan&&Networks.Count==0)RefreshNetworks();}}}
+    public string[] ConnectionModes{get;}={"选择连接方式","蓝牙","局域网 / Wi-Fi","P2P / 可达 IP"};
+    public int ConnectionMode{get=>connectionMode;set{if(SetProperty(ref connectionMode,value)){OnPropertyChanged(nameof(IsBluetooth));OnPropertyChanged(nameof(IsLan));OnPropertyChanged(nameof(IsDirect));if(IsLan&&Networks.Count==0)RefreshNetworks();}}}
     public bool IsBluetooth=>ConnectionMode==1;
     public bool IsLan=>ConnectionMode==2;
+    public bool IsDirect=>ConnectionMode==3;
+    public string DirectAddress{get=>directAddress;set=>SetProperty(ref directAddress,value);}
     public LanNetwork? SelectedNetwork{get=>selectedNetwork;set=>SetProperty(ref selectedNetwork,value);}
     public IRelayCommand ReconnectCommand{get;}
     public IRelayCommand RefreshNetworksCommand{get;}
     public IRelayCommand CancelCommand{get;}
     public IRelayCommand ResetCommand{get;}
     public IAsyncRelayCommand PairBluetoothCommand{get;}
+    public IAsyncRelayCommand PairDirectCommand{get;}
     public IAsyncRelayCommand DiscoverCommand{get;}
     public IAsyncRelayCommand<NearbyDevice> PairLanCommand{get;}
     public DevicePanelViewModel(IClipboardDeviceService service,Action<Action> dispatch,Func<string,string,bool> confirm)
@@ -62,11 +65,14 @@ public sealed class DevicePanelViewModel:ObservableObject,IDisposable
         CancelCommand=new RelayCommand(()=>operation?.Cancel(),()=>Busy);
         ResetCommand=new RelayCommand(()=>{if(confirm("重置设备授权","剪贴板历史会保留，设备需要重新核对识别码。"))Run(()=>service.ResetPairing());});
         PairBluetoothCommand=new AsyncRelayCommand(()=>Connect(token=>service.PairBluetooth(code=>confirm("首次蓝牙配对","核对手机显示的识别码：\n\n"+code+"\n\n两端一致后才允许连接，并在手机上确认。"),token),"正在查找系统已配对的蓝牙设备…"));
+        PairDirectCommand=new AsyncRelayCommand(()=>Connect(token=>{if(string.IsNullOrWhiteSpace(DirectAddress))throw new IOException("请输入 Android / Linux 的可达 IP 地址。");return service.PairDirect(DirectAddress.Trim(),code=>confirm("首次 P2P 配对","核对两端识别码：\n\n"+code+"\n\n两端一致后才建立长期授权。"),token);},"正在通过可达 IP 建立加密配对…"));
         DiscoverCommand=new AsyncRelayCommand(()=>Connect(async token=>{if(SelectedNetwork==null)throw new IOException("请先选择 Wi-Fi 或热点对应的网络。");NearbyDevices.Clear();foreach(var item in await service.Discover(SelectedNetwork,token))NearbyDevices.Add(item);PairingStatus=NearbyDevices.Count==0?"未发现手机，请打开手机的添加设备页面后重试。":"选择下方手机并核对两端识别码。";},"正在查找手机…",false));
         PairLanCommand=new AsyncRelayCommand<NearbyDevice>(device=>device==null?Task.CompletedTask:Connect(token=>service.PairLan(device,code=>confirm("首次局域网配对","核对两端识别码：\n\n"+code),token),"正在连接手机…"));
         service.Changed+=Changed;Refresh();
     }
     void Configure(){if(updating||closed)return;Run(()=>{if(!Enabled)operation?.Cancel();service.Configure(Enabled,Send,Receive,Apply,Automatic);});}
+    public string? DirectEndpoint(DevicePeerViewModel peer)=>service.DirectEndpoint(peer.RelatedKeys);
+    public void SetDirectEndpoint(DevicePeerViewModel peer,string? value)=>Run(()=>service.SetDirectEndpoint(peer.RelatedKeys,value));
     public void ReportPlatformFailure(string message)=>PairingStatus=message;
     void Run(Action action){try{action();}catch(Exception error){PairingStatus=error is IOException?error.Message:"操作未完成，请检查本机配置。";}Refresh();}
     void Changed(){if(closed||Interlocked.Exchange(ref queued,1)!=0)return;dispatch(()=>{Interlocked.Exchange(ref queued,0);if(!closed)Refresh();});}

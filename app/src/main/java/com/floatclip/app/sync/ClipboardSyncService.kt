@@ -29,8 +29,10 @@ import com.floatclip.app.clipboard.ClipboardWrites
 import com.floatclip.app.clipboard.DeviceIdentity
 import com.floatclip.app.prefs.OverlayPreferences
 import com.floatclip.probe.BluetoothPairHost
+import com.floatclip.probe.DirectPairHost
 import com.floatclip.probe.LanSyncHost
 import com.floatclip.share.ClipboardSync
+import com.floatclip.share.DirectEndpoint
 import com.floatclip.share.ClipboardImageTransfer
 import com.floatclip.app.clipboard.ClipboardImageSyncEncoding
 import com.floatclip.share.ShareSession
@@ -101,9 +103,14 @@ class ClipboardSyncService: Service() {
     internal fun declineDirectTransfer(peer:String,id:String) = direct.decline(peer,id)
     private var bluetooth: BluetoothSyncTransport?=null
     private var bluetoothPairing: BluetoothPairHost?=null
+    private var directPairing: DirectPairHost?=null
     private var directHost: DirectSyncHost?=null
+    private val directDialer=Executors.newCachedThreadPool()
+    private val directConnecting=ConcurrentHashMap.newKeySet<String>()
+    private val directFailures=ConcurrentHashMap<String,Int>()
+    private val directRetryAt=ConcurrentHashMap<String,Long>()
     private val trustListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ -> if(!closing)actor.execute {
-        if(::engine.isInitialized) { for(key in engine.peerKeys())if(!authorized(key)){links.remove(key)?.close();engine.forget(key);dropImagePeer(key)} };refreshDirectHost();refreshUi()
+        if(::engine.isInitialized) { for(key in engine.peerKeys())if(!authorized(key)){links.remove(key)?.close();engine.forget(key);dropImagePeer(key)} };refreshDirectHost();refreshDirectClients();refreshUi()
     }}
     private fun authorized(key: String)=trust.getBoolean("peer-"+key,false)
     private var pairRequest: Consumer<Boolean>?=null
@@ -116,6 +123,7 @@ class ClipboardSyncService: Service() {
         pairingUntil=0L
         pairRequest?.accept(false);pairRequest=null
         bluetoothPairing?.close();bluetoothPairing=null
+        directPairing?.close();directPairing=null
         if(closing)return
         actor.execute {
             setStatus(if(links.isEmpty()) "配对窗口已关闭 · 等待已授权设备" else "配对窗口已关闭 · 已授权设备保持连接")
@@ -206,7 +214,7 @@ class ClipboardSyncService: Service() {
                 configureEngine();setStatus("等待已授权设备 · Android 11 后台读取受系统限制")
                 refreshBluetooth()
                 scheduleMaintenance(RETRY_SECONDS)
-                refreshHosts();refreshDirectHost()
+                refreshHosts();refreshDirectHost();refreshDirectClients()
             }.onFailure {setStatus("无法读取共享状态，请保留数据后检查存储");pauseImmediately()}
         }
         clipboard.addPrimaryClipChangedListener(clipListener)
@@ -221,10 +229,10 @@ class ClipboardSyncService: Service() {
         if(intent?.action==PAIR){
             prefs.saveConnectionsPaused(false)
             val until=System.currentTimeMillis()+90000;pairingUntil=until
-            actor.execute{refreshBluetoothPairing()}
-            actor.schedule({if(!closing&&pairingUntil==until){bluetoothPairing?.close();bluetoothPairing=null;if(links.isEmpty())setStatus("等待已授权设备自动连接")}},90,TimeUnit.SECONDS)
+            actor.execute{refreshBluetoothPairing();refreshDirectPairing()}
+            actor.schedule({if(!closing&&pairingUntil==until){bluetoothPairing?.close();bluetoothPairing=null;directPairing?.close();directPairing=null;if(links.isEmpty())setStatus("等待已授权设备自动连接")}},90,TimeUnit.SECONDS)
         }
-        actor.execute {if(::engine.isInitialized&&!closing){runCatching{configureEngine();refreshHosts();refreshDirectHost();refreshBluetooth();refreshBluetoothPairing()}.onFailure{setStatus("共享配置未保存，已暂停");pauseImmediately()}}}
+        actor.execute {if(::engine.isInitialized&&!closing){runCatching{configureEngine();refreshHosts();refreshDirectHost();refreshDirectClients();refreshBluetooth();refreshBluetoothPairing();refreshDirectPairing()}.onFailure{setStatus("共享配置未保存，已暂停");pauseImmediately()}}}
         return if (prefs.keepAlive()) START_STICKY else START_NOT_STICKY
     }
     private var maintenance: java.util.concurrent.ScheduledFuture<*>? = null
@@ -257,7 +265,9 @@ class ClipboardSyncService: Service() {
                     trySendImage(key)
                 }
                 refreshHosts()
+                refreshDirectClients()
                 refreshBluetooth()
+                if(pairingOpen())refreshDirectPairing()
                 val disconnected = pending.filterNot(links::containsKey).toSet()
                 if (disconnected.isNotEmpty()) bluetooth?.nudge(disconnected)
             }
@@ -393,7 +403,7 @@ class ClipboardSyncService: Service() {
             }.onFailure{setStatus("图片已保存在本机，但跨设备同步尚未完成")}
         }
     }
-    private fun SignalLocalReconnect(){refreshHosts();refreshDirectHost();refreshBluetooth()}
+    private fun SignalLocalReconnect(){refreshHosts();refreshDirectHost();refreshDirectClients();refreshBluetooth()}
     private fun persistPendingImage(value:ClipboardImageSyncStorage.Pending?) {
         check(imageStorageHealthy){"图片同步状态不可写"}
         imageStorage.save(value);pendingImage=value
@@ -500,6 +510,7 @@ class ClipboardSyncService: Service() {
         actor.execute {
             for(host in hosts.values.toList())host.close();hosts.clear()
             directHost?.close();directHost=null
+            directPairing?.close();directPairing=null
             bluetooth?.close();bluetooth=null
             for((key,link) in links.entries.toList()){
                 FileRuntime.get(this@ClipboardSyncService).disconnected(key,link.session)
@@ -511,15 +522,16 @@ class ClipboardSyncService: Service() {
     fun resumeConnections(){
         if(closing||!prefs.enabled())return
         prefs.saveConnectionsPaused(false)
-        actor.execute {if(!closing&&!paused&&::engine.isInitialized){refreshHosts();refreshDirectHost();refreshBluetooth();refreshBluetoothPairing();retrySoon();setStatus("共享连接已恢复 · 正在连接已授权设备");refreshUi()}}
+        actor.execute {if(!closing&&!paused&&::engine.isInitialized){refreshHosts();refreshDirectHost();refreshDirectClients();refreshBluetooth();refreshBluetoothPairing();refreshDirectPairing();retrySoon();setStatus("共享连接已恢复 · 正在连接已授权设备");refreshUi()}}
     }
     fun pauseImmediately(){
         if(closing)return
         backgroundCapture?.close();backgroundCapture=null
         paused=true;pairingUntil=0;pairRequest?.accept(false);pairRequest=null
         bluetoothPairing?.close();bluetoothPairing=null
+        directPairing?.close();directPairing=null
         for((key,link) in links){FileRuntime.get(this).disconnected(key,link.session);link.close()};links.clear()
-        actor.execute{for(host in hosts.values)host.close();hosts.clear();directHost?.close();directHost=null;bluetooth?.close();bluetooth=null;if(::engine.isInitialized)runCatching{engine.configure(false,prefs.sending(),prefs.receiving(),prefs.applying())}}
+        actor.execute{for(host in hosts.values)host.close();hosts.clear();directHost?.close();directHost=null;directPairing?.close();directPairing=null;bluetooth?.close();bluetooth=null;if(::engine.isInitialized)runCatching{engine.configure(false,prefs.sending(),prefs.receiving(),prefs.applying())}}
         setStatus("共享已暂停")
     }
     /** User file requests and a changed local shelf can wake a trusted short connection. */
@@ -527,7 +539,7 @@ class ClipboardSyncService: Service() {
         actor.execute {
             if(closing || paused || prefs.connectionsPaused() || !prefs.enabled())return@execute
             if(peer!=null && !authorized(peer))return@execute
-            refreshHosts();refreshDirectHost();refreshBluetooth()
+            refreshHosts();refreshDirectHost();refreshDirectClients();refreshBluetooth()
             if(prefs.reconnect())bluetooth?.nudge(peer?.let{setOf(it)})
         }
     }
@@ -587,6 +599,39 @@ class ClipboardSyncService: Service() {
             }}
         })
         if(host.start())bluetoothPairing=host else host.close()
+    }
+
+    private fun refreshDirectPairing(){
+        if(closing||paused||!prefs.enabled()||prefs.connectionsPaused()||!pairingOpen()||!SyncRuntime.hasObserver()){
+            directPairing?.close();directPairing=null;return
+        }
+        if(directPairing!=null)return
+        lateinit var host:DirectPairHost
+        host=DirectPairHost(object:DirectPairHost.Events{
+            override fun pairingAllowed()=!closing&&!paused&&prefs.enabled()&&!prefs.connectionsPaused()&&pairingOpen()&&SyncRuntime.hasObserver()
+            override fun verify(code:String,answer:Consumer<Boolean>){main.post{
+                if(!pairingAllowed()){answer.accept(false);return@post}
+                pairRequest?.accept(false);pairRequest=answer;SyncRuntime.verify(code,answer)
+            }}
+            override fun paired(token:ByteArray,remoteAddress:String){
+                val key=TrustedPeerStore.hash(token);var trustSaved=false
+                try{
+                    credentials.putVerified(key,token)
+                    if(!trust.edit().putBoolean("peer-"+key,true).commit())throw java.io.IOException("Cannot persist authorization")
+                    trustSaved=true
+                }catch(e:Exception){
+                    if(trustSaved)trust.edit().remove("peer-"+key).commit()
+                    runCatching{credentials.remove(key)}
+                    throw e
+                }
+                actor.execute{setStatus("直连设备已授权 · 正在建立加密同步");refreshDirectHost();refreshUi()}
+            }
+            override fun stopped(message:String){if(!closing)actor.execute{
+                if(directPairing===host)directPairing=null
+                if(pairingOpen())setStatus(message)
+            }}
+        })
+        if(host.start())directPairing=host else host.close()
     }
 
     private fun peerMessages(peer: String,replaceExisting: Boolean=true,kind:String="lan"): ShareSession.Events {
@@ -655,6 +700,48 @@ class ClipboardSyncService: Service() {
             }}
         }
     }
+    fun setDirectEndpoint(key:String,endpoint:DirectEndpoint?) {
+        if(closing)return
+        actor.execute {
+            runCatching {
+                if(!authorized(key)||credentials.get(key)==null)throw java.io.IOException("设备授权不存在")
+                if(endpoint==null)credentials.clearDirect(key) else credentials.rememberDirect(key,endpoint)
+                directFailures.remove(key);directRetryAt.remove(key)
+                if(endpoint==null&&links[key]?.kind=="direct")links[key]?.close()
+                refreshDirectClients();retrySoon();refreshUi()
+            }.onFailure{setStatus("直连地址未保存")}
+        }
+    }
+
+    private fun refreshDirectClients(){
+        if(closing||paused||!prefs.enabled()||prefs.connectionsPaused()||!prefs.reconnect())return
+        val now=System.currentTimeMillis();val cache=File(cacheDir,"sync-files")
+        for(saved in credentials.peers()) {
+            val endpoint=saved.directEndpoint?:continue;val key=saved.key
+            if(!authorized(key)||now<directRetryAt.getOrDefault(key,0L))continue
+            val existing=links[key]
+            if(existing!=null&&(existing.kind=="direct"||existing.kind=="wifi-direct"))continue
+            if(!directConnecting.add(key))continue
+            try {
+                directDialer.execute {
+                    try {
+                        val credential=credentials.get(key)?:return@execute
+                        if(!authorized(key))return@execute
+                        val connected=DirectSyncClient.connect(cache,endpoint,credential.token,peerMessages(key,true,"direct"))
+                        credentials.rememberDirect(key,endpoint,connected.handshakeMs)
+                        directFailures.remove(key);directRetryAt.remove(key)
+                    } catch(_:Exception) {
+                        val failures=(directFailures[key]?:0).plus(1).coerceAtMost(6);directFailures[key]=failures
+                        directRetryAt[key]=System.currentTimeMillis()+minOf(30_000L,500L*(1L shl failures))
+                    } finally {
+                        directConnecting.remove(key)
+                        if(!closing)actor.execute{refreshUi()}
+                    }
+                }
+            } catch(_:java.util.concurrent.RejectedExecutionException) {directConnecting.remove(key)}
+        }
+    }
+
     private fun refreshDirectHost(){
         val allowed=!closing&&!paused&&prefs.enabled()&&!prefs.connectionsPaused()&&prefs.reconnect()&&credentials.keys().isNotEmpty()
         if(!allowed){directHost?.close();directHost=null;return}
@@ -663,7 +750,7 @@ class ClipboardSyncService: Service() {
         directHost=host
         if(!host.start()){directHost=null;host.close()}
     }
-    private fun refreshNetwork(){if(!closing)actor.execute{if(::engine.isInitialized){refreshHosts();refreshDirectHost()}}}
+    private fun refreshNetwork(){if(!closing)actor.execute{if(::engine.isInitialized){refreshHosts();refreshDirectHost();refreshDirectClients()}}}
     private fun refreshHosts(){
         if(closing||paused||!prefs.enabled()||prefs.connectionsPaused())return
         // Enumerate only the phone's Wi-Fi/hotspot interfaces; never probe address ranges or change routes.
@@ -713,8 +800,10 @@ class ClipboardSyncService: Service() {
         clipboard.removePrimaryClipChangedListener(clipListener)
         if(registered){unregisterReceiver(hotspotReceiver);unregisterReceiver(bluetoothReceiver);runCatching{networkManager.unregisterNetworkCallback(networkCallback)}}
         bluetoothPairing?.close();bluetoothPairing=null
+        directPairing?.close();directPairing=null
         bluetooth?.close();bluetooth=null
         directHost?.close();directHost=null
+        directDialer.shutdownNow()
         for(host in hosts.values.toList())host.close();for(link in links.values)link.close();links.clear();actor.shutdownNow();SyncRuntime.detach(this)
         if(SyncKeepAliveScheduler.shouldRun(this))SyncKeepAliveScheduler.schedule(this)
         FloatClipForeground.leave(this)

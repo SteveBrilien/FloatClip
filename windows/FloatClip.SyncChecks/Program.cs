@@ -58,6 +58,18 @@ static class Program
         var btClient=TransportCrypto.Records.Client(btMaterial);Yes(btClient.Open(File.ReadAllBytes(Path.Combine(args[0],"bt-s2c-record.bin"))).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(args[0],"bt-reply.bin"))));
         Reject(()=>btServer.Open(File.ReadAllBytes(Path.Combine(args[0],"bt-c2s-record.bin"))));
         var directEndpoint=new DirectEndpoint(System.Net.IPAddress.Loopback,24582,DirectPath.P2P);Yes(directEndpoint.Label=="DIRECT-P2P"&&DirectEndpoint.Parse(directEndpoint.Encode())==directEndpoint);
+        using(var pairingListener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0))
+        {
+            pairingListener.Start();byte[]? serverPairToken=null,clientPairToken=null;string? serverPairCode=null,clientPairCode=null;Exception? pairFailure=null;
+            var serverPair=System.Threading.Tasks.Task.Run(()=>{try{using var accepted=pairingListener.AcceptTcpClient();DirectPairing.Accept(accepted.GetStream(),code=>{serverPairCode=code;return true;},token=>serverPairToken=token.ToArray());}catch(Exception e){pairFailure=e;}});
+            using(var client=new System.Net.Sockets.TcpClient()){client.Connect(System.Net.IPAddress.Loopback,((System.Net.IPEndPoint)pairingListener.LocalEndpoint).Port);DirectPairing.Connect(client.GetStream(),code=>{clientPairCode=code;return true;},token=>clientPairToken=token.ToArray(),()=>clientPairToken=null);}
+            serverPair.Wait(3000);Yes(pairFailure==null&&serverPairCode==clientPairCode&&serverPairToken!=null&&clientPairToken!=null&&serverPairToken.AsSpan().SequenceEqual(clientPairToken));
+        }
+        string feedRoot=Path.Combine(Path.GetTempPath(),"floatclip-direct-feed-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(feedRoot);try{
+            File.WriteAllText(Path.Combine(feedRoot,AKey+".endpoint"),"endpoint=10.7.0.8:24582 path=p2p state=reachable\n");var fed=DirectEndpointFeed.Resolve(AKey,null,feedRoot);Yes(fed?.Label=="DIRECT-P2P"&&fed.Address.ToString()=="10.7.0.8"&&fed.Port==24582);
+            File.WriteAllText(Path.Combine(feedRoot,AKey+".endpoint"),"tailscale|100.64.0.9|24582\n");fed=DirectEndpointFeed.Resolve(AKey,directEndpoint,feedRoot);Yes(fed?.Label=="DIRECT-TAILSCALE"&&fed.Address.ToString()=="100.64.0.9");
+            File.WriteAllText(Path.Combine(feedRoot,AKey+".endpoint"),"endpoint=10.7.0.9:24582 path=p2p state=offline\n");Reject(()=>_ = DirectEndpointFeed.Resolve(AKey,directEndpoint,feedRoot));
+        }finally{Directory.Delete(feedRoot,true);}
         using(var directListener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0))
         {
             directListener.Start();var endpoint=new DirectEndpoint(System.Net.IPAddress.Loopback,((System.Net.IPEndPoint)directListener.LocalEndpoint).Port,DirectPath.P2P);

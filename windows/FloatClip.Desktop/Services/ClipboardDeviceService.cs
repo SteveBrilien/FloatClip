@@ -16,9 +16,12 @@ public interface IClipboardDeviceService:IDisposable
     void SetPeerEnabled(string key,bool enabled);
     void Forget(string key);
     void ResetPairing();
+    string? DirectEndpoint(IReadOnlyList<string> keys);
+    void SetDirectEndpoint(IReadOnlyList<string> keys,string? value);
     void Reconnect();
     IReadOnlyList<LanNetwork> Networks();
     Task PairBluetooth(Func<string,bool> verify,CancellationToken token);
+    Task PairDirect(string address,Func<string,bool> verify,CancellationToken token);
     Task<IReadOnlyList<NearbyDevice>> Discover(LanNetwork network,CancellationToken token);
     Task PairLan(NearbyDevice device,Func<string,bool> verify,CancellationToken token);
 }
@@ -45,9 +48,20 @@ public sealed class ClipboardDeviceService:IClipboardDeviceService
     public void SetPeerEnabled(string key,bool enabled)=>sync.SetPeerEnabled(key,enabled);
     public void Forget(string key){sync.Forget(key);Notify();}
     public void ResetPairing(){sync.Pairing.Clear();Notify();}
+    public string? DirectEndpoint(IReadOnlyList<string> keys)
+    {
+        foreach(string key in keys){string? value=sync.DirectEndpointValue(key);if(value!=null)return value;}return null;
+    }
+    public void SetDirectEndpoint(IReadOnlyList<string> keys,string? value)
+    {
+        if(keys.Count==0)throw new IOException("设备授权不存在");string selected=keys.FirstOrDefault(k=>sync.DirectEndpointValue(k)!=null)??keys[0];
+        foreach(string key in keys)if(key!=selected&&sync.DirectEndpointValue(key)!=null)sync.SetDirectEndpointValue(key,null);
+        sync.SetDirectEndpointValue(selected,value);
+    }
     public void Reconnect()=>sync.ReconnectNow();
     public IReadOnlyList<LanNetwork> Networks()=>Nearby.Networks();
     public Task PairBluetooth(Func<string,bool> verify,CancellationToken token)=>sync.PairBluetoothAsync(verify,token);
+    public Task PairDirect(string address,Func<string,bool> verify,CancellationToken token)=>sync.PairDirectAsync(address,verify,token);
     public async Task<IReadOnlyList<NearbyDevice>> Discover(LanNetwork network,CancellationToken token)=>await Nearby.Discover(network,token,true);
     public Task PairLan(NearbyDevice device,Func<string,bool> verify,CancellationToken token)=>sync.PairAsync(device,verify,token);
     public void Dispose()=>sync.Changed-=Notify;

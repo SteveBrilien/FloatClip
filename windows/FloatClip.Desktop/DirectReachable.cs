@@ -81,3 +81,28 @@ public static class DirectTcpTransport
         catch{client.Dispose();throw;}
     }
 }
+
+
+/** Optional route feed written by BondProxy/E2E. Route data never grants trust. */
+public static class DirectEndpointFeed
+{
+    public static DirectEndpoint? Resolve(string relationKey,DirectEndpoint? fallback,string? directory)
+    {
+        if(string.IsNullOrWhiteSpace(directory))return fallback;
+        if(!System.Text.RegularExpressions.Regex.IsMatch(relationKey??"","^[a-f0-9]{64}$"))throw new IOException("直连关系无效");
+        string file=Path.Combine(directory,relationKey+".endpoint");if(!File.Exists(file))return fallback;
+        var info=new FileInfo(file);if(info.Length>4096||(info.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("直连端点文件无效");
+        string text=File.ReadAllText(file).Trim();if(text.Length==0)return fallback;
+        if(text.Contains('|'))return DirectEndpoint.Parse(text);
+        string? endpoint=null,path="p2p",state="reachable";
+        foreach(string part in text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq=part.IndexOf('=');if(eq<=0)continue;string key=part[..eq],value=part[(eq+1)..];
+            if(key=="endpoint")endpoint=value;else if(key=="path")path=value;else if(key=="state")state=value;
+        }
+        if(!state.Equals("reachable",StringComparison.OrdinalIgnoreCase))throw new IOException("直连端点当前不可达");
+        if(endpoint==null)throw new IOException("直连端点缺少地址");int colon=endpoint.LastIndexOf(':');
+        if(colon<=0||!IPAddress.TryParse(endpoint[..colon],out var ip)||!int.TryParse(endpoint[(colon+1)..],out int port)||!Enum.TryParse<DirectPath>(path,true,out var kind))throw new IOException("直连端点格式无效");
+        try{return new DirectEndpoint(ip,port,kind);}catch(ArgumentException e){throw new IOException("直连端点格式无效",e);}
+    }
+}

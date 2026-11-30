@@ -21,8 +21,10 @@ final class LinuxPeer implements AutoCloseable {
         final UUID id;final long createdAt;final ClipboardBackend.ImageData data;final String fingerprint;
         PendingImage(UUID id,long createdAt,ClipboardBackend.ImageData data,String fingerprint){this.id=id;this.createdAt=createdAt;this.data=data.copy();this.fingerprint=fingerprint;}
     }
-    LinuxPeer(ClipboardBackend clipboard,PrivateState state,String name)throws Exception {
-        this.clipboard=clipboard;this.state=state;this.relation=HexFormat.of().formatHex(TransportCrypto.relation(state.token()));
+    LinuxPeer(ClipboardBackend clipboard,PrivateState state,String name)throws Exception {this(clipboard,state,name,state.token());}
+    LinuxPeer(ClipboardBackend clipboard,PrivateState state,String name,byte[] token)throws Exception {
+        if(token==null||token.length!=32)throw new IOException("Trusted peer token must be 32 bytes");
+        this.clipboard=clipboard;this.state=state;this.relation=HexFormat.of().formatHex(TransportCrypto.relation(token));
         cache=state.root.resolve("cache").toFile();Files.createDirectories(cache.toPath(),PosixFilePermissions.asFileAttribute(DIR));
         if(!Files.getPosixFilePermissions(cache.toPath(),LinkOption.NOFOLLOW_LINKS).equals(DIR))throw new IOException("Cache directory must be private (0700)");
         PrivateState.PendingImage saved=state.pendingImage();if(saved!=null)restoredPending=new PendingImage(saved.id,saved.createdAt,new ClipboardBackend.ImageData(saved.png,saved.width,saved.height),imageFingerprint(new ClipboardBackend.ImageData(saved.png,saved.width,saved.height)));

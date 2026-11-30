@@ -35,6 +35,7 @@ final class PrivateState implements ClipboardSync.Storage {
         Files.createFile(path,PosixFilePermissions.asFileAttribute(FILE));
         try(FileChannel out=FileChannel.open(path,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)){ByteBuffer b=ByteBuffer.wrap(bytes);while(b.hasRemaining())out.write(b);out.force(true);}
     }
+    synchronized void writePrivate(Path path,byte[] bytes)throws IOException {atomic(path,bytes);}
     private void atomic(Path dest,byte[] bytes)throws IOException {
         Path tmp=Files.createTempFile(root,".write-",".tmp",PosixFilePermissions.asFileAttribute(FILE));
         try {try(FileChannel out=FileChannel.open(tmp,StandardOpenOption.WRITE)){ByteBuffer b=ByteBuffer.wrap(bytes);while(b.hasRemaining())out.write(b);out.force(true);}
@@ -42,10 +43,10 @@ final class PrivateState implements ClipboardSync.Storage {
             try(FileChannel dir=FileChannel.open(root,StandardOpenOption.READ)){dir.force(true);}
         }finally{Files.deleteIfExists(tmp);}
     }
-    private byte[] encrypt(byte[] value,String purpose)throws Exception {
+    byte[] seal(byte[] value,String purpose)throws Exception {
         byte[] nonce=new byte[12];RANDOM.nextBytes(nonce);Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,nonce));cipher.updateAAD(purpose.getBytes(StandardCharsets.US_ASCII));byte[] body=cipher.doFinal(value);return ByteBuffer.allocate(12+body.length).put(nonce).put(body).array();
     }
-    private byte[] decrypt(byte[] value,String purpose)throws Exception {
+    byte[] open(byte[] value,String purpose)throws Exception {
         if(value.length<28)throw new IOException("Encrypted state truncated");Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,Arrays.copyOf(value,12)));cipher.updateAAD(purpose.getBytes(StandardCharsets.US_ASCII));return cipher.doFinal(value,12,value.length-12);
     }
     synchronized UUID identity()throws IOException {
@@ -60,7 +61,7 @@ final class PrivateState implements ClipboardSync.Storage {
     }
     synchronized PendingImage pendingImage()throws Exception {
         Path f=root.resolve("image-pending.bin");if(!Files.exists(f,LinkOption.NOFOLLOW_LINKS))return null;
-        byte[] plain=decrypt(read(f,(int)ClipboardImageTransfer.MAX_BYTES+256),"image-pending-v1");
+        byte[] plain=open(read(f,(int)ClipboardImageTransfer.MAX_BYTES+256),"image-pending-v1");
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(plain))){
             if(in.readInt()!=0x46434931)throw new IOException("Pending image version");UUID id=new UUID(in.readLong(),in.readLong());long created=in.readLong();int width=in.readInt(),height=in.readInt(),n=in.readInt();
             if(n<33||n>ClipboardImageTransfer.MAX_BYTES||in.available()!=n)throw new IOException("Pending image size");byte[] png=in.readNBytes(n);if(in.available()!=0)throw new IOException("Pending image trailing bytes");
@@ -71,13 +72,13 @@ final class PrivateState implements ClipboardSync.Storage {
         if(pending==null){Files.deleteIfExists(root.resolve("image-pending.bin"));return;}
         ClipboardImageTransfer.validatePng(pending.png,new ClipboardImageTransfer.Meta(pending.id,pending.createdAt,pending.width,pending.height));
         ByteArrayOutputStream bytes=new ByteArrayOutputStream(pending.png.length+64);try(DataOutputStream out=new DataOutputStream(bytes)){out.writeInt(0x46434931);out.writeLong(pending.id.getMostSignificantBits());out.writeLong(pending.id.getLeastSignificantBits());out.writeLong(pending.createdAt);out.writeInt(pending.width);out.writeInt(pending.height);out.writeInt(pending.png.length);out.write(pending.png);}
-        atomic(root.resolve("image-pending.bin"),encrypt(bytes.toByteArray(),"image-pending-v1"));
+        atomic(root.resolve("image-pending.bin"),seal(bytes.toByteArray(),"image-pending-v1"));
     }
-    public synchronized byte[] load()throws Exception {Path f=root.resolve("sync.bin");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?decrypt(read(f,1024*1024),"sync-v1"):null;}
-    public synchronized void save(byte[] data)throws Exception {if(data.length>1024*1024-28)throw new IOException("Sync state too large");atomic(root.resolve("sync.bin"),encrypt(data,"sync-v1"));}
+    public synchronized byte[] load()throws Exception {Path f=root.resolve("sync.bin");return Files.exists(f,LinkOption.NOFOLLOW_LINKS)?open(read(f,1024*1024),"sync-v1"):null;}
+    public synchronized void save(byte[] data)throws Exception {if(data.length>1024*1024-28)throw new IOException("Sync state too large");atomic(root.resolve("sync.bin"),seal(data,"sync-v1"));}
     synchronized void history(ClipboardSync.Entry entry)throws Exception {
         String fileName="history-"+entry.id+".bin";Path file=root.resolve(fileName);
-        if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))atomic(file,encrypt(entry.text.getBytes(StandardCharsets.UTF_8),fileName));
+        if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))atomic(file,seal(entry.text.getBytes(StandardCharsets.UTF_8),fileName));
         // Bound the history cache; durable core cursor separately suppresses replay.
         try(var stream=Files.list(root)){var history=stream.filter(p->p.getFileName().toString().matches("history-[0-9a-f-]{36}\\.bin")).sorted(Comparator.comparingLong(p->{try{return Files.getLastModifiedTime(p,LinkOption.NOFOLLOW_LINKS).toMillis();}catch(IOException e){return Long.MAX_VALUE;}})).toList();int excess=history.size()-128;for(Path candidate:history){if(excess<=0)break;if(!candidate.equals(file)){Files.deleteIfExists(candidate);excess--;}}}
     }

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+state=${FLOATCLIP_STATE_DIR:-$HOME/.local/share/floatclip}
+name=${FLOATCLIP_NAME:-$(hostname)}
+relation=${FLOATCLIP_PEER_RELATION:-}
+mode=${FLOATCLIP_MODE:-connect}
+endpoint=${FLOATCLIP_ENDPOINT:-127.0.0.1:24582}
+cli=${FLOATCLIP_BIN:-$HOME/.local/bin/floatclip-linux}
+
+if [[ -n $relation ]]; then
+  case "$mode" in
+    connect) exec "$cli" connect-peer "$state" "$name" "$relation" ;;
+    listen)  exec "$cli" listen-peer "$state" "$name" "$relation" "$endpoint" ;;
+    *) echo "FloatClip: invalid FLOATCLIP_MODE=$mode" >&2; exit 64 ;;
+  esac
+fi
+exec "$cli" "$mode" "$state" "$name" "$endpoint"
